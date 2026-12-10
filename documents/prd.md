@@ -23,7 +23,7 @@ The `pubchem-database-visualize` skill is engineered for the following user pers
 - **US-01**: As an autonomous research assistant supporting a medicinal chemist, I need to resolve ambiguous chemical names, trade names, SMILES strings, or InChI identifiers to a canonical PubChem Compound ID (CID) so that downstream analytical workflows reference a verified chemical entity.
 - **US-02**: As a drug discovery researcher, I need to evaluate Lipinski Rule of 5 and Veber drug-likeness rules against computed properties so that lead candidates can be triaged prior to synthesis.
 - **US-03**: As a laboratory safety officer, I need to inspect GHS hazard statements and signal words for a target compound to ensure safe handling protocols are prepared.
-- **US-04**: As a computational pharmacologist, I need to retrieve 3D coordinate conformer records (SDF) and generate an interactive 3D WebGL dashboard so that molecular geometry and spatial features can be inspected visually.
+- **US-04**: As a computational pharmacologist, I need to retrieve 3D coordinate conformer records (SDF) and generate an interactive 3D HTML5 Canvas dashboard so that molecular geometry and spatial features can be inspected visually.
 - **US-05**: As a developer running in a hermetic CI or offline sandbox environment, I need an offline synthetic mock mode (`--mock`) so that all tests and pipeline commands pass deterministically without internet access.
 
 #### 2.3 Scope Delineation
@@ -89,7 +89,7 @@ The skill executes within an agentic harness that orchestrates tool calls to Pyt
 |                                                                         |
 |  - compound_profile.json  : Unified machine-readable JSON record        |
 |  - conformer3d.sdf        : Spatial 3D chemical coordinates             |
-|  - dashboard.html         : Standalone WebGL 3D Molecular Dashboard     |
+|  - dashboard.html         : Standalone HTML5 Canvas 3D Molecular Dashboard |
 +-------------------------------------------------------------------------+
 ```
 

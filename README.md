@@ -87,7 +87,7 @@ The generated dashboard includes an interactive 3D viewer that lets you examine 
 - **Findings**:
   - Molecular Weight: 194.19 g/mol
   - XLogP: -0.1
-  - Hydrogen Bond Donors: 0 | Acceptors: 6
+  - Hydrogen Bond Donors: 0 | Acceptors: 3
   - Drug-Likeness: Fully compliant (0 violations).
   - Safety: Signal word `WARNING` (`H302: Harmful if swallowed`).
   - Target: Adenosine A1 and A2A receptor antagonism.

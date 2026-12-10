@@ -3,7 +3,7 @@ name: pubchem-database-visualize
 description: >
   Query PubChem, resolve chemical names/SMILES/InChI to CIDs, analyze computed
   properties, evaluate Lipinski drug-likeness, inspect GHS safety data and pharmacology,
-  and synthesize interactive 3D WebGL molecular conformer dashboards. Use when a user
+  and synthesize interactive 3D Canvas molecular conformer dashboards. Use when a user
   asks to look up, profile, analyze, or visualize a chemical, drug, ligand, or compound.
 ---
 

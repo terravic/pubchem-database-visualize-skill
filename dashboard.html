@@ -5,9 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="PubChem Molecular Evaluation and Structural Conformer Dashboard">
   <title>Molecular Evaluation Dashboard</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     :root {
       /* Dark Mode Specifications (DESIGN.md Section 3) */
@@ -265,6 +262,24 @@
 
     #canvas-3d:active {
       cursor: grabbing;
+    }
+
+    .viewer-empty-state {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      pointer-events: none;
+    }
+
+    .viewer-empty-state[hidden] {
+      display: none;
     }
 
     /* Minimal Monospaced HUD */
@@ -720,7 +735,7 @@
           <div id="molviewer">
             <canvas id="canvas-3d"></canvas>
           </div>
-          <canvas id="physics-canvas" hidden aria-hidden="true"></canvas>
+          <div class="viewer-empty-state" id="viewer-empty-state" hidden>No 3D/2D coordinate record available</div>
 
           <div class="viewer-hud" id="viewer-hud">
             <span id="hud-atoms">0 Atoms</span>
@@ -923,10 +938,23 @@
     let currentStyle = 'ballstick';
 
     // ==========================================
-    // 1. THEME ENGINE (LIGHT / DARK TOGGLE)
+    // 1. THEME ENGINE & SAFE UTILITIES
     // ==========================================
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     function initTheme() {
-      const savedTheme = localStorage.getItem('theme_preference') || 'dark';
+      let savedTheme = 'dark';
+      try {
+        savedTheme = localStorage.getItem('theme_preference') || 'dark';
+      } catch (_) {}
       setTheme(savedTheme);
     }
 
@@ -939,11 +967,11 @@
       if (theme === 'light') {
         document.body.classList.remove('dark-theme');
         document.body.classList.add('light-theme');
-        localStorage.setItem('theme_preference', 'light');
+        try { localStorage.setItem('theme_preference', 'light'); } catch (_) {}
       } else {
         document.body.classList.remove('light-theme');
         document.body.classList.add('dark-theme');
-        localStorage.setItem('theme_preference', 'dark');
+        try { localStorage.setItem('theme_preference', 'dark'); } catch (_) {}
       }
       if (window.viewer3d) {
         window.viewer3d.setTheme(theme);
@@ -954,17 +982,43 @@
     // ==========================================
     // 2. COPY TO CLIPBOARD HELPER
     // ==========================================
+    function fallbackCopy(text, mark) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand && document.execCommand('copy');
+        document.body.removeChild(ta);
+        mark(ok ? 'Copied' : 'Failed', !!ok);
+      } catch (_) {
+        mark('Failed', false);
+      }
+    }
+
     function copyText(btn, text) {
       if (!text) return;
-      navigator.clipboard.writeText(text).then(() => {
-        const origText = btn.textContent;
-        btn.textContent = 'Copied';
-        btn.classList.add('copied');
+      const mark = (label, ok) => {
+        const origText = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = origText;
+        btn.textContent = label;
+        btn.classList.toggle('copied', !!ok);
         setTimeout(() => {
           btn.textContent = origText;
           btn.classList.remove('copied');
         }, 1600);
-      }).catch(() => {});
+      };
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text)
+          .then(() => mark('Copied', true))
+          .catch(() => fallbackCopy(text, mark));
+      } else {
+        fallbackCopy(text, mark);
+      }
     }
 
     // ==========================================
@@ -1026,83 +1080,100 @@
         return `<div class="metric-bar-track"><div class="metric-bar-fill" style="width:${pct.toFixed(0)}%;background:${color};"></div></div>`;
       };
 
+      const fmtNum = (val, digits, suffix = '') => {
+        if (val === null || val === undefined || !Number.isFinite(Number(val))) return null;
+        return `${Number(val).toFixed(digits)}${suffix}`;
+      };
+
+      const copyValues = {
+        formula: ids.molecular_formula || '',
+        smiles: ids.canonical_smiles || '',
+        inchi_key: ids.inchi_key || ''
+      };
+
       propsList.innerHTML = `
         <div class="kv-item">
           <span class="kv-key">Molecular Formula</span>
           <div class="kv-val-group">
-            <span class="kv-val">${ids.molecular_formula || '-'}</span>
-            <button class="copy-btn" onclick="copyText(this, '${ids.molecular_formula || ''}')">Copy</button>
+            <span class="kv-val">${escapeHtml(ids.molecular_formula) || '-'}</span>
+            <button class="copy-btn" type="button" data-copy-key="formula">Copy</button>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">Canonical SMILES</span>
           <div class="kv-val-group">
-            <span class="kv-val" style="max-width: 190px;">${ids.canonical_smiles || '-'}</span>
-            <button class="copy-btn" onclick="copyText(this, '${ids.canonical_smiles || ''}')">Copy</button>
+            <span class="kv-val" style="max-width: 190px;">${escapeHtml(ids.canonical_smiles) || '-'}</span>
+            <button class="copy-btn" type="button" data-copy-key="smiles">Copy</button>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">InChIKey</span>
           <div class="kv-val-group">
-            <span class="kv-val">${ids.inchi_key || '-'}</span>
-            <button class="copy-btn" onclick="copyText(this, '${ids.inchi_key || ''}')">Copy</button>
+            <span class="kv-val">${escapeHtml(ids.inchi_key) || '-'}</span>
+            <button class="copy-btn" type="button" data-copy-key="inchi_key">Copy</button>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">Molecular Weight</span>
           <div class="kv-val-group">
             ${renderBar(p.molecular_weight, 500)}
-            <span class="kv-val">${p.molecular_weight !== null && p.molecular_weight !== undefined ? p.molecular_weight.toFixed(2) + ' g/mol' : '-'}</span>
+            <span class="kv-val">${fmtNum(p.molecular_weight, 2, ' g/mol') || '-'}</span>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">Partition Coefficient (XLogP)</span>
           <div class="kv-val-group">
-            ${renderBar(p.xlogp !== null && p.xlogp !== undefined ? Math.max(0, p.xlogp) : null, 5.0)}
-            <span class="kv-val">${p.xlogp !== null && p.xlogp !== undefined ? p.xlogp.toFixed(2) : 'N/A'}</span>
+            ${renderBar(p.xlogp != null ? Math.max(0, Number(p.xlogp)) : null, 5.0)}
+            <span class="kv-val">${fmtNum(p.xlogp, 2) || 'N/A'}</span>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">H-Bond Donors (HBD)</span>
           <div class="kv-val-group">
             ${renderBar(p.h_bond_donors, 5)}
-            <span class="kv-val">${p.h_bond_donors !== null && p.h_bond_donors !== undefined ? p.h_bond_donors : '-'}</span>
+            <span class="kv-val">${p.h_bond_donors != null ? escapeHtml(p.h_bond_donors) : '-'}</span>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">H-Bond Acceptors (HBA)</span>
           <div class="kv-val-group">
             ${renderBar(p.h_bond_acceptors, 10)}
-            <span class="kv-val">${p.h_bond_acceptors !== null && p.h_bond_acceptors !== undefined ? p.h_bond_acceptors : '-'}</span>
+            <span class="kv-val">${p.h_bond_acceptors != null ? escapeHtml(p.h_bond_acceptors) : '-'}</span>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">Polar Surface Area (TPSA)</span>
           <div class="kv-val-group">
             ${renderBar(p.tpsa, 140)}
-            <span class="kv-val">${p.tpsa !== null && p.tpsa !== undefined ? p.tpsa.toFixed(1) + ' Å²' : '-'}</span>
+            <span class="kv-val">${fmtNum(p.tpsa, 1, ' Å²') || '-'}</span>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">Rotatable Bonds</span>
           <div class="kv-val-group">
             ${renderBar(p.rotatable_bonds, 10)}
-            <span class="kv-val">${p.rotatable_bonds !== null && p.rotatable_bonds !== undefined ? p.rotatable_bonds : '-'}</span>
+            <span class="kv-val">${p.rotatable_bonds != null ? escapeHtml(p.rotatable_bonds) : '-'}</span>
           </div>
         </div>
         <div class="kv-item">
           <span class="kv-key">Heavy Atom Count</span>
-          <span class="kv-val">${p.heavy_atoms !== null && p.heavy_atoms !== undefined ? p.heavy_atoms : '-'}</span>
+          <span class="kv-val">${p.heavy_atoms != null ? escapeHtml(p.heavy_atoms) : '-'}</span>
         </div>
         <div class="kv-item">
           <span class="kv-key">Exact Mass</span>
-          <span class="kv-val">${p.exact_mass !== null && p.exact_mass !== undefined ? Number(p.exact_mass).toFixed(4) + ' Da' : '-'}</span>
+          <span class="kv-val">${fmtNum(p.exact_mass, 4, ' Da') || '-'}</span>
         </div>
         <div class="kv-item">
           <span class="kv-key">Structural Complexity</span>
-          <span class="kv-val">${p.complexity !== null && p.complexity !== undefined ? p.complexity.toFixed(1) : '-'}</span>
+          <span class="kv-val">${fmtNum(p.complexity, 1) || '-'}</span>
         </div>
       `;
+
+      propsList.querySelectorAll('.copy-btn[data-copy-key]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          copyText(btn, copyValues[btn.dataset.copyKey] || '');
+        });
+      });
 
       // Populate Rule Compliance
       const veber = (DATA.drug_likeness && DATA.drug_likeness.veber_rule) || { status: 'COMPLIANT', violations: 0, violation_details: [] };
@@ -1128,12 +1199,12 @@
       const matrixEl = document.getElementById('rule-matrix-list');
       if (matrixEl) {
         const checks = [
-          { name: 'Molecular Weight', val: p.molecular_weight !== null ? `${p.molecular_weight.toFixed(1)} Da` : '-', limit: '≤ 500 Da', ok: (p.molecular_weight || 0) <= 500 },
-          { name: 'XLogP', val: p.xlogp !== null ? p.xlogp.toFixed(2) : '-', limit: '≤ 5.0', ok: (p.xlogp || 0) <= 5.0 },
-          { name: 'H-Bond Donors', val: p.h_bond_donors, limit: '≤ 5', ok: (p.h_bond_donors || 0) <= 5 },
-          { name: 'H-Bond Acceptors', val: p.h_bond_acceptors, limit: '≤ 10', ok: (p.h_bond_acceptors || 0) <= 10 },
-          { name: 'TPSA', val: p.tpsa !== null ? `${p.tpsa.toFixed(1)} Å²` : '-', limit: '≤ 140 Å²', ok: (p.tpsa || 0) <= 140 },
-          { name: 'Rotatable Bonds', val: p.rotatable_bonds, limit: '≤ 10', ok: (p.rotatable_bonds || 0) <= 10 }
+          { name: 'Molecular Weight', val: fmtNum(p.molecular_weight, 1, ' Da') || '-', limit: '≤ 500 Da', ok: (Number(p.molecular_weight) || 0) <= 500 },
+          { name: 'XLogP', val: fmtNum(p.xlogp, 2) || '-', limit: '≤ 5.0', ok: p.xlogp == null || Number(p.xlogp) <= 5.0 },
+          { name: 'H-Bond Donors', val: p.h_bond_donors != null ? escapeHtml(p.h_bond_donors) : '-', limit: '≤ 5', ok: (Number(p.h_bond_donors) || 0) <= 5 },
+          { name: 'H-Bond Acceptors', val: p.h_bond_acceptors != null ? escapeHtml(p.h_bond_acceptors) : '-', limit: '≤ 10', ok: (Number(p.h_bond_acceptors) || 0) <= 10 },
+          { name: 'TPSA', val: fmtNum(p.tpsa, 1, ' Å²') || '-', limit: '≤ 140 Å²', ok: (Number(p.tpsa) || 0) <= 140 },
+          { name: 'Rotatable Bonds', val: p.rotatable_bonds != null ? escapeHtml(p.rotatable_bonds) : '-', limit: '≤ 10', ok: (Number(p.rotatable_bonds) || 0) <= 10 }
         ];
         matrixEl.innerHTML = checks.map(c => `
           <div class="kv-item">
@@ -1163,8 +1234,8 @@
       if (DATA.safety && DATA.safety.hazard_statements && DATA.safety.hazard_statements.length > 0) {
         hazardDiv.innerHTML = DATA.safety.hazard_statements.map(h => `
           <div class="statement-row">
-            <span class="statement-code" style="color: var(--viz-rose);">${h.code}</span>
-            <span class="statement-text">${h.statement}</span>
+            <span class="statement-code" style="color: var(--viz-rose);">${escapeHtml(h.code)}</span>
+            <span class="statement-text">${escapeHtml(h.statement)}</span>
           </div>
         `).join('');
       } else {
@@ -1177,8 +1248,8 @@
           if (typeof pc === 'object' && pc !== null) {
             return `
               <div class="statement-row">
-                <span class="statement-code" style="color: var(--viz-amber);">${pc.code || 'P-CODE'}</span>
-                <span class="statement-text">${pc.statement || ''}</span>
+                <span class="statement-code" style="color: var(--viz-amber);">${escapeHtml(pc.code || 'P-CODE')}</span>
+                <span class="statement-text">${escapeHtml(pc.statement || '')}</span>
               </div>
             `;
           }
@@ -1187,8 +1258,8 @@
           const text = parts.length > 1 ? parts.slice(1).join(':').trim() : String(pc);
           return `
             <div class="statement-row">
-              <span class="statement-code" style="color: var(--viz-amber);">${code}</span>
-              <span class="statement-text">${text}</span>
+              <span class="statement-code" style="color: var(--viz-amber);">${escapeHtml(code)}</span>
+              <span class="statement-text">${escapeHtml(text)}</span>
             </div>
           `;
         }).join('');
@@ -1203,7 +1274,7 @@
 
       const targetsDiv = document.getElementById('pharma-targets');
       if (pharma.targets && pharma.targets.length > 0) {
-        targetsDiv.innerHTML = pharma.targets.map(t => `<span class="target-tag">${t}</span>`).join('');
+        targetsDiv.innerHTML = pharma.targets.map(t => `<span class="target-tag">${escapeHtml(t)}</span>`).join('');
       } else {
         targetsDiv.innerHTML = '<span style="font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);">None cataloged</span>';
       }
@@ -1215,9 +1286,9 @@
       if (bio.active_assays && bio.active_assays.length > 0) {
         assayTbody.innerHTML = bio.active_assays.map(a => `
           <tr>
-            <td class="code-id">${a.aid}</td>
-            <td>${a.target ? `${a.target} — ${a.name || ''}` : (a.name || 'BioAssay')}</td>
-            <td style="color: var(--viz-emerald);">${a.activity}</td>
+            <td class="code-id">${escapeHtml(a.aid)}</td>
+            <td>${a.target ? `${escapeHtml(a.target)} — ${escapeHtml(a.name || '')}` : escapeHtml(a.name || 'BioAssay')}</td>
+            <td style="color: var(--viz-emerald);">${escapeHtml(a.activity)}</td>
           </tr>
         `).join('');
       } else {
@@ -1231,9 +1302,9 @@
           const pct = Math.min(Math.max((an.similarity_score || 0) * 100, 0), 100);
           return `
             <tr>
-              <td class="code-id">${an.cid}</td>
-              <td>${an.iupac_name}</td>
-              <td>${an.molecular_formula}</td>
+              <td class="code-id">${escapeHtml(an.cid)}</td>
+              <td>${escapeHtml(an.iupac_name)}</td>
+              <td>${escapeHtml(an.molecular_formula)}</td>
               <td>
                 <div class="similarity-cell">
                   <div class="similarity-track">
@@ -1447,7 +1518,7 @@
         this.bonds = [];
 
         if (sdfStr && typeof sdfStr === 'string' && sdfStr.includes('V2000')) {
-          const lines = sdfStr.split('\n');
+          const lines = sdfStr.split(/\r?\n/);
           let countsLineIdx = -1;
           for (let i = 0; i < Math.min(lines.length, 14); i++) {
             if (lines[i].includes('V2000')) {
@@ -1461,86 +1532,67 @@
             const numBonds = parseInt(countsLine.substring(3, 6).trim(), 10);
             const atomStart = countsLineIdx + 1;
 
-            let sumX = 0, sumY = 0, sumZ = 0;
-            for (let a = 0; a < numAtoms; a++) {
-              const line = lines[atomStart + a];
-              if (!line) break;
-              const parts = line.trim().split(/\s+/);
-              const x = parseFloat(parts[0]) || 0;
-              const y = parseFloat(parts[1]) || 0;
-              const z = parseFloat(parts[2]) || 0;
-              const sym = parts[3] || 'C';
+            if (Number.isFinite(numAtoms) && numAtoms > 0) {
+              let sumX = 0, sumY = 0, sumZ = 0;
+              for (let a = 0; a < numAtoms; a++) {
+                const line = lines[atomStart + a];
+                if (!line) break;
+                // V2000 fixed-width atom block: X(0..10), Y(10..20), Z(20..30), symbol(31..34)
+                const x = parseFloat(line.slice(0, 10));
+                const y = parseFloat(line.slice(10, 20));
+                const z = parseFloat(line.slice(20, 30));
+                if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+                const sym = (line.slice(30, 34).trim().split(/\s+/)[0]) || 'C';
 
-              sumX += x; sumY += y; sumZ += z;
-              this.atoms.push({
-                index: a + 1,
-                symbol: sym,
-                x, y, z,
-                origX: x, origY: y, origZ: z,
-                bonds: [],
-                meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY['C']
-              });
-            }
-
-            if (this.atoms.length > 0) {
-              const cx = sumX / this.atoms.length;
-              const cy = sumY / this.atoms.length;
-              const cz = sumZ / this.atoms.length;
-              for (const a of this.atoms) {
-                a.x -= cx;
-                a.y -= cy;
-                a.z -= cz;
+                sumX += x; sumY += y; sumZ += z;
+                this.atoms.push({
+                  index: this.atoms.length + 1,
+                  symbol: sym,
+                  x, y, z,
+                  origX: x, origY: y, origZ: z,
+                  bonds: [],
+                  meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY['C']
+                });
               }
-            }
 
-            const bondStart = atomStart + numAtoms;
-            for (let b = 0; b < numBonds; b++) {
-              const line = lines[bondStart + b];
-              if (!line) break;
-              const a1 = parseInt(line.substring(0, 3).trim(), 10) - 1;
-              const a2 = parseInt(line.substring(3, 6).trim(), 10) - 1;
-              const order = parseInt(line.substring(6, 9).trim(), 10) || 1;
+              if (this.atoms.length > 0) {
+                const cx = sumX / this.atoms.length;
+                const cy = sumY / this.atoms.length;
+                const cz = sumZ / this.atoms.length;
+                for (const a of this.atoms) {
+                  a.x -= cx;
+                  a.y -= cy;
+                  a.z -= cz;
+                }
+              }
 
-              if (this.atoms[a1] && this.atoms[a2]) {
-                const bondObj = { source: this.atoms[a1], target: this.atoms[a2], order };
-                this.bonds.push(bondObj);
-                this.atoms[a1].bonds.push(bondObj);
-                this.atoms[a2].bonds.push(bondObj);
+              const bondStart = atomStart + numAtoms;
+              const safeBonds = Number.isFinite(numBonds) && numBonds > 0 ? numBonds : 0;
+              for (let b = 0; b < safeBonds; b++) {
+                const line = lines[bondStart + b];
+                if (!line) break;
+                const a1 = parseInt(line.substring(0, 3).trim(), 10) - 1;
+                const a2 = parseInt(line.substring(3, 6).trim(), 10) - 1;
+                const order = parseInt(line.substring(6, 9).trim(), 10) || 1;
+
+                if (this.atoms[a1] && this.atoms[a2]) {
+                  const bondObj = { source: this.atoms[a1], target: this.atoms[a2], order };
+                  this.bonds.push(bondObj);
+                  this.atoms[a1].bonds.push(bondObj);
+                  this.atoms[a2].bonds.push(bondObj);
+                }
               }
             }
           }
         }
 
+        const emptyEl = document.getElementById('viewer-empty-state');
+        if (emptyEl) {
+          emptyEl.hidden = this.atoms.length > 0;
+        }
         if (this.atoms.length === 0) {
-          const count = (DATA && DATA.properties && DATA.properties.heavy_atoms) || 12;
-          for (let i = 0; i < count; i++) {
-            const theta = (Math.PI * 2 / count) * i;
-            const phi = (i % 2 === 0 ? 0.35 : -0.35);
-            const r = 2.4;
-            const sym = i % 3 === 0 ? 'O' : (i % 4 === 0 ? 'N' : 'C');
-            this.atoms.push({
-              index: i + 1,
-              symbol: sym,
-              x: r * Math.cos(theta),
-              y: r * Math.sin(theta),
-              z: phi * 1.5,
-              origX: r * Math.cos(theta),
-              origY: r * Math.sin(theta),
-              origZ: phi * 1.5,
-              bonds: [],
-              meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY['C']
-            });
-          }
-          for (let i = 0; i < this.atoms.length; i++) {
-            const b = {
-              source: this.atoms[i],
-              target: this.atoms[(i + 1) % this.atoms.length],
-              order: (i % 3 === 0) ? 2 : 1
-            };
-            this.bonds.push(b);
-            this.atoms[i].bonds.push(b);
-            this.atoms[(i + 1) % this.atoms.length].bonds.push(b);
-          }
+          const coordMeta = document.getElementById('conformer-coord-meta');
+          if (coordMeta) coordMeta.textContent = 'No Coordinate Record';
         }
 
         this.fitToViewport();
@@ -1658,8 +1710,8 @@
 
         this.tooltip.innerHTML = `
           <div class="atom-tooltip-header">
-            <span class="atom-tooltip-swatch" style="background: ${color};"></span>
-            <span>${atom.meta.name} (${atom.symbol}) #${atom.index}</span>
+            <span class="atom-tooltip-swatch" style="background: ${escapeHtml(color)};"></span>
+            <span>${escapeHtml(atom.meta.name)} (${escapeHtml(atom.symbol)}) #${escapeHtml(atom.index)}</span>
           </div>
           <div class="atom-tooltip-row">
             <span>XYZ</span>

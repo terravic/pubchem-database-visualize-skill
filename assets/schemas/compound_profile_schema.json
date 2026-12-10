@@ -50,8 +50,8 @@
         "tpsa": { "type": "number" },
         "rotatable_bonds": { "type": "integer" },
         "heavy_atoms": { "type": "integer" },
-        "exact_mass": { "type": "number" },
-        "complexity": { "type": "number" }
+        "exact_mass": { "type": ["number", "null"] },
+        "complexity": { "type": ["number", "null"] }
       }
     },
     "drug_likeness": {
