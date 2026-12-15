@@ -524,8 +524,48 @@ def test_pubchem_api_cli_validation_and_exit_codes(monkeypatch: pytest.MonkeyPat
     assert pubchem_api.main(["resolve", "--name", "aspirin"]) == 2
 
 
+def test_parse_ghs_data_signal_precedence_brackets_and_caps():
+    client = PubChemClient()
+    hazards = [{"String": f"H{300 + i} (99%): Hazard {i} [Category {i}]"} for i in range(12)]
+    hazards.insert(0, {"String": "H299: Unclosed bracket " + "[" * 2000 + "!"})
+    precautions = [{"String": " ".join(f"P{200 + i}" for i in range(12))}]
+    payload = {
+        "Record": {
+            "Information": [
+                {"Name": "Signal", "Value": {"StringWithMarkup": [{"String": "Warning"}, {"String": "Danger"}]}},
+                {"Name": "GHS Hazard Statements", "Value": {"StringWithMarkup": hazards}},
+                {"Name": "Precautionary Statement Codes", "Value": {"StringWithMarkup": precautions}},
+                {
+                    "Name": "Pictogram(s)",
+                    "Value": {
+                        "StringWithMarkup": [
+                            {
+                                "Markup": [
+                                    {"Extra": "Exclamation Mark", "URL": "https://pubchem.ncbi.nlm.nih.gov/images/ghs/GHS07.svg"},
+                                    {"Extra": "Exclamation Mark", "URL": "https://pubchem.ncbi.nlm.nih.gov/images/ghs/GHS07.svg"},
+                                    {"Extra": "Custom Label"},
+                                ]
+                            }
+                        ]
+                    },
+                },
+            ]
+        }
+    }
+
+    parsed = client._parse_ghs_data(payload)
+    assert parsed["signal_word"] == "DANGER"
+    assert len(parsed["hazard_statements"]) == 10
+    assert parsed["hazard_statements"][0]["code"] == "H299"
+    assert parsed["hazard_statements"][0]["statement"].endswith("!")
+    assert parsed["hazard_statements"][1] == {"code": "H300", "statement": "Hazard 0"}
+    assert len(parsed["precautionary_statements"]) == 10
+    assert parsed["pictograms"] == ["GHS07-exclamation_mark", "Custom Label"]
+
+
 def test_ambient_proxy_env_stripped_by_fixture():
     import os
+    from conftest import PROXY_ENV_VARS
 
-    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+    for var in PROXY_ENV_VARS:
         assert var not in os.environ

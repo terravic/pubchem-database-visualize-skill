@@ -26,7 +26,6 @@
       --tint-teal: rgba(13, 148, 136, 0.14);
       --tint-amber: rgba(217, 119, 6, 0.14);
       --tint-indigo: rgba(79, 70, 229, 0.14);
-      --tint-emerald: rgba(5, 150, 105, 0.14);
       --tint-rose: rgba(225, 29, 72, 0.14);
 
       /* Typography (DESIGN.md Section 1 & 4: DM Sans + IBM Plex Mono) */
@@ -50,7 +49,6 @@
       --tint-teal: rgba(13, 148, 136, 0.10);
       --tint-amber: rgba(217, 119, 6, 0.10);
       --tint-indigo: rgba(79, 70, 229, 0.10);
-      --tint-emerald: rgba(5, 150, 105, 0.10);
       --tint-rose: rgba(225, 29, 72, 0.10);
     }
 
@@ -935,7 +933,14 @@
     const DATA = /* __COMPOUND_DATA_PLACEHOLDER__ */ null;
     const SDF_3D = /* __CONFORMER_SDF_PLACEHOLDER__ */ null;
 
-    let currentStyle = 'ballstick';
+    const STYLE_BUTTON_IDS = {
+      ballstick: 'btn-ballstick',
+      stick: 'btn-stick',
+      sphere: 'btn-sphere',
+      line: 'btn-wireframe'
+    };
+
+    const GHS_SEVERITY = { DANGER: 'critical', WARNING: 'warning' };
 
     // ==========================================
     // 1. THEME ENGINE & SAFE UTILITIES
@@ -954,29 +959,63 @@
       let savedTheme = 'dark';
       try {
         savedTheme = localStorage.getItem('theme_preference') || 'dark';
-      } catch (_) {}
+      } catch (_) {
+        // Ignore SecurityError in sandboxed or opaque file:// origins.
+      }
       setTheme(savedTheme);
     }
 
     function toggleTheme() {
       const isDark = document.body.classList.contains('dark-theme');
       setTheme(isDark ? 'light' : 'dark');
+      if (DATA) {
+        renderRadarChart(DATA.properties || {});
+      }
     }
 
     function setTheme(theme) {
-      if (theme === 'light') {
-        document.body.classList.remove('dark-theme');
-        document.body.classList.add('light-theme');
-        try { localStorage.setItem('theme_preference', 'light'); } catch (_) {}
-      } else {
-        document.body.classList.remove('light-theme');
-        document.body.classList.add('dark-theme');
-        try { localStorage.setItem('theme_preference', 'dark'); } catch (_) {}
+      const isLight = theme === 'light';
+      document.body.classList.toggle('light-theme', isLight);
+      document.body.classList.toggle('dark-theme', !isLight);
+      try {
+        localStorage.setItem('theme_preference', isLight ? 'light' : 'dark');
+      } catch (_) {
+        // Ignore storage write failures in restricted browser contexts.
       }
       if (window.viewer3d) {
-        window.viewer3d.setTheme(theme);
+        window.viewer3d.render();
       }
-      renderRadarChart(DATA ? DATA.properties : null);
+    }
+
+    function setAlertPill(id, text, severity) {
+      const el = document.getElementById(id);
+      el.textContent = severity ? text : '';
+      el.className = severity ? `alert-pill state-${severity}` : 'alert-pill';
+    }
+
+    function renderRuleSummary(prefix, rule, total, defaultText) {
+      const statusEl = document.getElementById(`${prefix}-status`);
+      statusEl.textContent = rule.status;
+      statusEl.style.color = rule.compliant ? 'var(--viz-emerald)' : 'var(--viz-rose)';
+      document.getElementById(`${prefix}-violations`).textContent = `${rule.violations} / ${total}`;
+      document.getElementById(`${prefix}-details`).textContent =
+        rule.violation_details && rule.violation_details.length > 0
+          ? rule.violation_details.join('; ')
+          : defaultText;
+    }
+
+    function renderStatementList(id, items, colorVar, emptyText, defaultCode = '') {
+      const el = document.getElementById(id);
+      if (items && items.length > 0) {
+        el.innerHTML = items.map(item => `
+          <div class="statement-row">
+            <span class="statement-code" style="color: ${colorVar};">${escapeHtml(item.code || defaultCode)}</span>
+            <span class="statement-text">${escapeHtml(item.statement || '')}</span>
+          </div>
+        `).join('');
+        return;
+      }
+      el.innerHTML = `<div class="statement-row"><span class="statement-code" style="color: var(--text-secondary);">NONE</span><span class="statement-text" style="color: var(--text-secondary);">${emptyText}</span></div>`;
     }
 
     // ==========================================
@@ -996,6 +1035,7 @@
         document.body.removeChild(ta);
         mark(ok ? 'Copied' : 'Failed', !!ok);
       } catch (_) {
+        // Fallback copy can fail when execCommand is unavailable or blocked.
         mark('Failed', false);
       }
     }
@@ -1044,39 +1084,21 @@
         DATA.has_3d_conformer ? '3D Conformer Coordinates' : '2D Coordinate Projection';
 
       // Status Pills: Only display when in warning or critical/violation state (DESIGN.md Section 1)
-      const ro5Badge = document.getElementById('badge-ro5');
       const ro5 = (DATA.drug_likeness && DATA.drug_likeness.lipinski_rule_of_five) || { status: 'COMPLIANT', violations: 0, violation_details: [] };
-      if (ro5.status === 'BORDERLINE') {
-        ro5Badge.textContent = `Ro5 Borderline (${ro5.violations})`;
-        ro5Badge.className = 'alert-pill state-warning';
-      } else if (ro5.status === 'VIOLATION') {
-        ro5Badge.textContent = `Ro5 Violation (${ro5.violations})`;
-        ro5Badge.className = 'alert-pill state-critical';
-      } else {
-        ro5Badge.className = 'alert-pill';
-        ro5Badge.textContent = '';
-      }
+      const ro5Severity = { BORDERLINE: 'warning', VIOLATION: 'critical' }[ro5.status];
+      const ro5Label = ro5.status === 'BORDERLINE' ? `Ro5 Borderline (${ro5.violations})` : `Ro5 Violation (${ro5.violations})`;
+      setAlertPill('badge-ro5', ro5Label, ro5Severity);
 
-      const ghsBadge = document.getElementById('badge-ghs');
       const signalWord = (DATA.safety && DATA.safety.signal_word) || 'NOT_CLASSIFIED';
-      if (signalWord === 'DANGER') {
-        ghsBadge.textContent = 'GHS: DANGER';
-        ghsBadge.className = 'alert-pill state-critical';
-      } else if (signalWord === 'WARNING') {
-        ghsBadge.textContent = 'GHS: WARNING';
-        ghsBadge.className = 'alert-pill state-warning';
-      } else {
-        ghsBadge.className = 'alert-pill';
-        ghsBadge.textContent = '';
-      }
+      const ghsSeverity = GHS_SEVERITY[signalWord];
+      setAlertPill('badge-ghs', `GHS: ${signalWord}`, ghsSeverity);
 
       // Populate Physicochemical Descriptors
       const propsList = document.getElementById('properties-list');
       const renderBar = (val, max) => {
-        if (val === null || val === undefined) return '';
+        if (val === null || val === undefined || !Number.isFinite(Number(val))) return '';
         const pct = Math.min(Math.max((val / max) * 100, 4), 100);
-        const over = val > max;
-        const color = over ? 'var(--viz-rose)' : 'var(--viz-teal)';
+        const color = val > max ? 'var(--viz-rose)' : 'var(--viz-teal)';
         return `<div class="metric-bar-track"><div class="metric-bar-fill" style="width:${pct.toFixed(0)}%;background:${color};"></div></div>`;
       };
 
@@ -1177,24 +1199,8 @@
 
       // Populate Rule Compliance
       const veber = (DATA.drug_likeness && DATA.drug_likeness.veber_rule) || { status: 'COMPLIANT', violations: 0, violation_details: [] };
-
-      const ro5StatusEl = document.getElementById('ro5-status');
-      ro5StatusEl.textContent = ro5.status;
-      ro5StatusEl.style.color = ro5.compliant ? 'var(--viz-emerald)' : 'var(--viz-rose)';
-      document.getElementById('ro5-violations').textContent = `${ro5.violations} / 4`;
-      document.getElementById('ro5-details').textContent =
-        ro5.violation_details && ro5.violation_details.length > 0
-          ? ro5.violation_details.join('; ')
-          : 'MW ≤ 500, XLogP ≤ 5, HBD ≤ 5, HBA ≤ 10';
-
-      const veberStatusEl = document.getElementById('veber-status');
-      veberStatusEl.textContent = veber.status;
-      veberStatusEl.style.color = veber.compliant ? 'var(--viz-emerald)' : 'var(--viz-rose)';
-      document.getElementById('veber-violations').textContent = `${veber.violations} / 2`;
-      document.getElementById('veber-details').textContent =
-        veber.violation_details && veber.violation_details.length > 0
-          ? veber.violation_details.join('; ')
-          : 'RotB ≤ 10, TPSA ≤ 140 Å²';
+      renderRuleSummary('ro5', ro5, 4, 'MW ≤ 500, XLogP ≤ 5, HBD ≤ 5, HBA ≤ 10');
+      renderRuleSummary('veber', veber, 2, 'RotB ≤ 10, TPSA ≤ 140 Å²');
 
       const matrixEl = document.getElementById('rule-matrix-list');
       if (matrixEl) {
@@ -1218,54 +1224,10 @@
       renderRadarChart(p);
 
       // Populate GHS Hazard Classification
-      const safetyBadge = document.getElementById('safety-signal-badge');
-      if (signalWord === 'DANGER') {
-        safetyBadge.textContent = 'DANGER';
-        safetyBadge.className = 'alert-pill state-critical';
-      } else if (signalWord === 'WARNING') {
-        safetyBadge.textContent = 'WARNING';
-        safetyBadge.className = 'alert-pill state-warning';
-      } else {
-        safetyBadge.className = 'alert-pill';
-        safetyBadge.textContent = '';
-      }
-
-      const hazardDiv = document.getElementById('hazard-statements');
-      if (DATA.safety && DATA.safety.hazard_statements && DATA.safety.hazard_statements.length > 0) {
-        hazardDiv.innerHTML = DATA.safety.hazard_statements.map(h => `
-          <div class="statement-row">
-            <span class="statement-code" style="color: var(--viz-rose);">${escapeHtml(h.code)}</span>
-            <span class="statement-text">${escapeHtml(h.statement)}</span>
-          </div>
-        `).join('');
-      } else {
-        hazardDiv.innerHTML = '<div class="statement-row"><span class="statement-code" style="color: var(--text-secondary);">NONE</span><span class="statement-text" style="color: var(--text-secondary);">No mandatory GHS hazard classifications filed.</span></div>';
-      }
-
-      const precDiv = document.getElementById('precautionary-statements');
-      if (DATA.safety && DATA.safety.precautionary_statements && DATA.safety.precautionary_statements.length > 0) {
-        precDiv.innerHTML = DATA.safety.precautionary_statements.map(pc => {
-          if (typeof pc === 'object' && pc !== null) {
-            return `
-              <div class="statement-row">
-                <span class="statement-code" style="color: var(--viz-amber);">${escapeHtml(pc.code || 'P-CODE')}</span>
-                <span class="statement-text">${escapeHtml(pc.statement || '')}</span>
-              </div>
-            `;
-          }
-          const parts = String(pc).split(':');
-          const code = parts.length > 1 ? parts[0].trim() : 'PRECAUTION';
-          const text = parts.length > 1 ? parts.slice(1).join(':').trim() : String(pc);
-          return `
-            <div class="statement-row">
-              <span class="statement-code" style="color: var(--viz-amber);">${escapeHtml(code)}</span>
-              <span class="statement-text">${escapeHtml(text)}</span>
-            </div>
-          `;
-        }).join('');
-      } else {
-        precDiv.innerHTML = '<div class="statement-row"><span class="statement-code" style="color: var(--text-secondary);">NONE</span><span class="statement-text" style="color: var(--text-secondary);">No precautionary codes filed.</span></div>';
-      }
+      setAlertPill('safety-signal-badge', signalWord, ghsSeverity);
+      const safety = DATA.safety || {};
+      renderStatementList('hazard-statements', safety.hazard_statements, 'var(--viz-rose)', 'No mandatory GHS hazard classifications filed.');
+      renderStatementList('precautionary-statements', safety.precautionary_statements, 'var(--viz-amber)', 'No precautionary codes filed.', 'P-CODE');
 
       // Populate Clinical Pharmacology
       const pharma = DATA.pharmacology || {};
@@ -1320,28 +1282,17 @@
         analogTbody.innerHTML = '<tr><td colspan="4" style="color: var(--text-secondary);">No analogs above similarity threshold</td></tr>';
       }
 
-      // Initialize 3D Molecular Conformer Engine
-      initUnified3DViewer();
+      window.viewer3d = new Molecule3DViewer('molviewer');
     }
 
     // ==========================================
     // 4. 3D MOLECULAR VIEWER CONTROLS
     // ==========================================
-    function initUnified3DViewer() {
-      window.viewer3d = new Molecule3DViewer('molviewer');
-    }
-
     function setStyle(styleType) {
-      currentStyle = styleType;
-      document.querySelectorAll('.toolbar-row .btn').forEach(b => {
-        if (['btn-ballstick', 'btn-stick', 'btn-sphere', 'btn-wireframe'].includes(b.id)) {
-          b.classList.remove('active');
-        }
-      });
-      const btnMap = { 'ballstick': 'btn-ballstick', 'stick': 'btn-stick', 'sphere': 'btn-sphere', 'line': 'btn-wireframe' };
-      const activeBtn = document.getElementById(btnMap[styleType] || `btn-${styleType}`);
-      if (activeBtn) activeBtn.classList.add('active');
-
+      for (const [style, btnId] of Object.entries(STYLE_BUTTON_IDS)) {
+        const btn = document.getElementById(btnId);
+        if (btn) btn.classList.toggle('active', style === styleType);
+      }
       if (window.viewer3d) {
         window.viewer3d.setStyle(styleType);
       }
@@ -1370,7 +1321,6 @@
         const hint = document.getElementById('measurement-hint');
         if (btn) {
           btn.classList.toggle('active', active);
-          btn.textContent = 'Measure';
         }
         if (hint) {
           hint.style.display = active ? 'inline-flex' : 'none';
@@ -1426,17 +1376,86 @@
       'H':  { name: 'Hydrogen',   vdw: 1.20, colorDark: '#9A9895', colorLight: '#787774', rgba: 'rgba(154, 152, 149, 0.45)' }
     };
 
+    function parseV2000(sdfStr) {
+      const empty = { atoms: [], bonds: [] };
+      if (!sdfStr || typeof sdfStr !== 'string' || !sdfStr.includes('V2000')) return empty;
+
+      const lines = sdfStr.split(/\r?\n/);
+      const headerLimit = Math.min(lines.length, 14);
+      let countsLineIdx = -1;
+      for (let i = 0; i < headerLimit; i++) {
+        if (lines[i].includes('V2000')) {
+          countsLineIdx = i;
+          break;
+        }
+      }
+      if (countsLineIdx === -1) return empty;
+
+      const countsLine = lines[countsLineIdx];
+      const numAtoms = parseInt(countsLine.substring(0, 3).trim(), 10);
+      const numBonds = parseInt(countsLine.substring(3, 6).trim(), 10);
+      if (!Number.isFinite(numAtoms) || numAtoms <= 0) return empty;
+
+      const atomStart = countsLineIdx + 1;
+      const atoms = [];
+      let sumX = 0, sumY = 0, sumZ = 0;
+      for (let a = 0; a < numAtoms; a++) {
+        const line = lines[atomStart + a];
+        if (!line) break;
+        // V2000 fixed-width atom block: X(0..10), Y(10..20), Z(20..30), symbol(31..34)
+        const x = parseFloat(line.slice(0, 10));
+        const y = parseFloat(line.slice(10, 20));
+        const z = parseFloat(line.slice(20, 30));
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+        const sym = line.slice(30, 34).trim().split(/\s+/)[0] || 'C';
+
+        sumX += x; sumY += y; sumZ += z;
+        atoms.push({
+          index: atoms.length + 1,
+          symbol: sym,
+          x, y, z,
+          origX: x, origY: y, origZ: z,
+          bonds: [],
+          meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY['C']
+        });
+      }
+
+      if (atoms.length > 0) {
+        const cx = sumX / atoms.length;
+        const cy = sumY / atoms.length;
+        const cz = sumZ / atoms.length;
+        for (const a of atoms) {
+          a.x -= cx;
+          a.y -= cy;
+          a.z -= cz;
+        }
+      }
+
+      const bonds = [];
+      const bondStart = atomStart + numAtoms;
+      const safeBonds = Number.isFinite(numBonds) && numBonds > 0 ? numBonds : 0;
+      for (let b = 0; b < safeBonds; b++) {
+        const line = lines[bondStart + b];
+        if (!line) break;
+        const a1 = parseInt(line.substring(0, 3).trim(), 10) - 1;
+        const a2 = parseInt(line.substring(3, 6).trim(), 10) - 1;
+        const order = parseInt(line.substring(6, 9).trim(), 10) || 1;
+        if (atoms[a1] && atoms[a2]) {
+          const bondObj = { source: atoms[a1], target: atoms[a2], order };
+          bonds.push(bondObj);
+          atoms[a1].bonds.push(bondObj);
+          atoms[a2].bonds.push(bondObj);
+        }
+      }
+      return { atoms, bonds };
+    }
+
     class Molecule3DViewer {
       constructor(containerId) {
         this.container = document.getElementById(containerId);
         if (!this.container) return;
 
-        let canvas = document.getElementById('canvas-3d');
-        if (!canvas) {
-          this.container.innerHTML = '<canvas id="canvas-3d"></canvas>';
-          canvas = document.getElementById('canvas-3d');
-        }
-        this.canvas = canvas;
+        this.canvas = document.getElementById('canvas-3d');
         this.ctx = this.canvas.getContext('2d');
 
         this.atoms = [];
@@ -1447,7 +1466,7 @@
         this.panY = 0;
         this.scale = 35;
         this.zoom = 1.0;
-        this.style = currentStyle || 'ballstick';
+        this.style = 'ballstick';
         this.labelMode = 'symbol';
         this.isSpinning = false;
         this.isMeasuring = false;
@@ -1491,7 +1510,6 @@
         this.canvas.height = Math.round(h * dpr);
         this.width = w;
         this.height = h;
-        this.dpr = dpr;
         this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
 
@@ -1514,77 +1532,9 @@
       }
 
       parseSDF(sdfStr) {
-        this.atoms = [];
-        this.bonds = [];
-
-        if (sdfStr && typeof sdfStr === 'string' && sdfStr.includes('V2000')) {
-          const lines = sdfStr.split(/\r?\n/);
-          let countsLineIdx = -1;
-          for (let i = 0; i < Math.min(lines.length, 14); i++) {
-            if (lines[i].includes('V2000')) {
-              countsLineIdx = i;
-              break;
-            }
-          }
-          if (countsLineIdx !== -1) {
-            const countsLine = lines[countsLineIdx];
-            const numAtoms = parseInt(countsLine.substring(0, 3).trim(), 10);
-            const numBonds = parseInt(countsLine.substring(3, 6).trim(), 10);
-            const atomStart = countsLineIdx + 1;
-
-            if (Number.isFinite(numAtoms) && numAtoms > 0) {
-              let sumX = 0, sumY = 0, sumZ = 0;
-              for (let a = 0; a < numAtoms; a++) {
-                const line = lines[atomStart + a];
-                if (!line) break;
-                // V2000 fixed-width atom block: X(0..10), Y(10..20), Z(20..30), symbol(31..34)
-                const x = parseFloat(line.slice(0, 10));
-                const y = parseFloat(line.slice(10, 20));
-                const z = parseFloat(line.slice(20, 30));
-                if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-                const sym = (line.slice(30, 34).trim().split(/\s+/)[0]) || 'C';
-
-                sumX += x; sumY += y; sumZ += z;
-                this.atoms.push({
-                  index: this.atoms.length + 1,
-                  symbol: sym,
-                  x, y, z,
-                  origX: x, origY: y, origZ: z,
-                  bonds: [],
-                  meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY['C']
-                });
-              }
-
-              if (this.atoms.length > 0) {
-                const cx = sumX / this.atoms.length;
-                const cy = sumY / this.atoms.length;
-                const cz = sumZ / this.atoms.length;
-                for (const a of this.atoms) {
-                  a.x -= cx;
-                  a.y -= cy;
-                  a.z -= cz;
-                }
-              }
-
-              const bondStart = atomStart + numAtoms;
-              const safeBonds = Number.isFinite(numBonds) && numBonds > 0 ? numBonds : 0;
-              for (let b = 0; b < safeBonds; b++) {
-                const line = lines[bondStart + b];
-                if (!line) break;
-                const a1 = parseInt(line.substring(0, 3).trim(), 10) - 1;
-                const a2 = parseInt(line.substring(3, 6).trim(), 10) - 1;
-                const order = parseInt(line.substring(6, 9).trim(), 10) || 1;
-
-                if (this.atoms[a1] && this.atoms[a2]) {
-                  const bondObj = { source: this.atoms[a1], target: this.atoms[a2], order };
-                  this.bonds.push(bondObj);
-                  this.atoms[a1].bonds.push(bondObj);
-                  this.atoms[a2].bonds.push(bondObj);
-                }
-              }
-            }
-          }
-        }
+        const parsed = parseV2000(sdfStr);
+        this.atoms = parsed.atoms;
+        this.bonds = parsed.bonds;
 
         const emptyEl = document.getElementById('viewer-empty-state');
         if (emptyEl) {
@@ -1613,33 +1563,36 @@
           }
         });
 
-        window.addEventListener('mousemove', (e) => {
-          if (this.isDragging) {
-            const dx = e.clientX - this.lastMouse.x;
-            const dy = e.clientY - this.lastMouse.y;
-            this.lastMouse = { x: e.clientX, y: e.clientY };
-
-            if (this.dragButton === 0) {
-              this.rotY += dx * 0.008;
-              this.rotX += dy * 0.008;
-              this.velX = dx * 0.008;
-              this.velY = dy * 0.008;
-            } else if (this.dragButton === 2) {
-              this.panX += dx;
-              this.panY += dy;
-            }
+        this.canvas.addEventListener('mousemove', (e) => {
+          if (this.isDragging) return;
+          const rect = this.canvas.getBoundingClientRect();
+          const atom = this.getAtomAt(e.clientX, e.clientY, rect);
+          if (atom !== this.hoveredAtom) {
+            this.hoveredAtom = atom;
+            this.canvas.style.cursor = atom ? 'pointer' : (this.isMeasuring ? 'crosshair' : 'grab');
+            this.updateTooltip(e, atom, rect);
             this.render();
-          } else {
-            const atom = this.getAtomAt(e.clientX, e.clientY);
-            if (atom !== this.hoveredAtom) {
-              this.hoveredAtom = atom;
-              this.canvas.style.cursor = atom ? 'pointer' : (this.isMeasuring ? 'crosshair' : 'grab');
-              this.updateTooltip(e, atom);
-              this.render();
-            } else if (atom && this.tooltip) {
-              this.updateTooltipPosition(e);
-            }
+          } else if (atom && this.tooltip) {
+            this.updateTooltipPosition(e, rect);
           }
+        });
+
+        window.addEventListener('mousemove', (e) => {
+          if (!this.isDragging) return;
+          const dx = e.clientX - this.lastMouse.x;
+          const dy = e.clientY - this.lastMouse.y;
+          this.lastMouse = { x: e.clientX, y: e.clientY };
+
+          if (this.dragButton === 0) {
+            this.rotY += dx * 0.008;
+            this.rotX += dy * 0.008;
+            this.velX = dx * 0.008;
+            this.velY = dy * 0.008;
+          } else if (this.dragButton === 2) {
+            this.panX += dx;
+            this.panY += dy;
+          }
+          this.render();
         });
 
         window.addEventListener('mouseup', () => {
@@ -1668,6 +1621,7 @@
       }
 
       startInertia() {
+        if (this.inertiaFrame) cancelAnimationFrame(this.inertiaFrame);
         const step = () => {
           this.rotY += this.velX;
           this.rotX += this.velY;
@@ -1676,13 +1630,14 @@
           this.render();
           if (Math.abs(this.velX) > 0.0002 || Math.abs(this.velY) > 0.0002) {
             this.inertiaFrame = requestAnimationFrame(step);
+          } else {
+            this.inertiaFrame = null;
           }
         };
         this.inertiaFrame = requestAnimationFrame(step);
       }
 
-      getAtomAt(clientX, clientY) {
-        const rect = this.canvas.getBoundingClientRect();
+      getAtomAt(clientX, clientY, rect = this.canvas.getBoundingClientRect()) {
         const mx = clientX - rect.left;
         const my = clientY - rect.top;
 
@@ -1699,7 +1654,7 @@
         return closest;
       }
 
-      updateTooltip(e, atom) {
+      updateTooltip(e, atom, rect) {
         if (!this.tooltip) return;
         if (!atom) {
           this.tooltip.style.display = 'none';
@@ -1727,12 +1682,11 @@
           </div>
         `;
         this.tooltip.style.display = 'block';
-        this.updateTooltipPosition(e);
+        this.updateTooltipPosition(e, rect);
       }
 
-      updateTooltipPosition(e) {
+      updateTooltipPosition(e, rect = this.container.getBoundingClientRect()) {
         if (!this.tooltip) return;
-        const rect = this.container.getBoundingClientRect();
         const tx = Math.min(e.clientX - rect.left + 14, this.width - 205);
         const ty = Math.min(e.clientY - rect.top + 14, this.height - 105);
         this.tooltip.style.left = `${Math.max(10, tx)}px`;
@@ -1775,10 +1729,6 @@
         this.render();
       }
 
-      setTheme() {
-        this.render();
-      }
-
       toggleSurface() {
         this.showSurface = !this.showSurface;
         this.render();
@@ -1788,6 +1738,10 @@
       toggleSpin() {
         this.isSpinning = !this.isSpinning;
         if (this.isSpinning) {
+          if (this.inertiaFrame) {
+            cancelAnimationFrame(this.inertiaFrame);
+            this.inertiaFrame = null;
+          }
           const step = () => {
             if (!this.isSpinning) return;
             this.rotY += 0.012;
@@ -1797,6 +1751,7 @@
           this.spinFrame = requestAnimationFrame(step);
         } else if (this.spinFrame) {
           cancelAnimationFrame(this.spinFrame);
+          this.spinFrame = null;
         }
         return this.isSpinning;
       }
@@ -1837,6 +1792,7 @@
         this.measureAtoms = [];
         this.measurementDistance = null;
         this.isMeasuring = false;
+        this.canvas.style.cursor = 'grab';
         const btn = document.getElementById('btn-measure');
         if (btn) btn.classList.remove('active');
         const hint = document.getElementById('measurement-hint');
@@ -1861,32 +1817,35 @@
         this.ctx.clearRect(0, 0, this.width, this.height);
 
         const fov = 850;
+        const cosY = Math.cos(this.rotY);
+        const sinY = Math.sin(this.rotY);
+        const cosX = Math.cos(this.rotX);
+        const sinX = Math.sin(this.rotX);
+        const halfW = this.width / 2 + this.panX;
+        const halfH = this.height / 2 + this.panY;
+        const scaleRatio = this.scale / 35;
+
         for (const a of this.atoms) {
-          const x1 = a.x * Math.cos(this.rotY) + a.z * Math.sin(this.rotY);
-          const y1 = a.y;
-          const z1 = -a.x * Math.sin(this.rotY) + a.z * Math.cos(this.rotY);
+          const x1 = a.x * cosY + a.z * sinY;
+          const z1 = -a.x * sinY + a.z * cosY;
+          const y2 = a.y * cosX - z1 * sinX;
+          const z2 = a.y * sinX + z1 * cosX;
 
-          const x2 = x1;
-          const y2 = y1 * Math.cos(this.rotX) - z1 * Math.sin(this.rotX);
-          const z2 = y1 * Math.sin(this.rotX) + z1 * Math.cos(this.rotX);
-
-          a.rotX = x2;
-          a.rotY = y2;
           a.rotZ = z2;
 
           const perspective = fov / (fov + z2 * this.scale * 0.32);
           a.perspective = perspective;
-          a.screenX = this.width / 2 + this.panX + x2 * this.scale * perspective;
-          a.screenY = this.height / 2 + this.panY - y2 * this.scale * perspective;
+          a.screenX = halfW + x1 * this.scale * perspective;
+          a.screenY = halfH - y2 * this.scale * perspective;
 
-          const vdw = a.meta.vdw || 1.6;
+          const vdw = a.meta.vdw;
           let r = 8;
           if (this.style === 'ballstick') {
-            r = Math.max(4, vdw * 8.2 * (this.scale / 35) * perspective);
+            r = Math.max(4, vdw * 8.2 * scaleRatio * perspective);
           } else if (this.style === 'stick') {
-            r = Math.max(3, vdw * 4.2 * (this.scale / 35) * perspective);
+            r = Math.max(3, vdw * 4.2 * scaleRatio * perspective);
           } else if (this.style === 'sphere') {
-            r = Math.max(6, vdw * 17.5 * (this.scale / 35) * perspective);
+            r = Math.max(6, vdw * 17.5 * scaleRatio * perspective);
           } else if (this.style === 'line') {
             r = Math.max(2.5, 3.5 * perspective);
           }
@@ -1916,7 +1875,7 @@
         primitives.sort((p1, p2) => p1.z - p2.z);
 
         for (const p of primitives) {
-          if (p.type === 'bond') this.drawBond(p.bond, isDark);
+          if (p.type === 'bond') this.drawBond(p.bond);
           else this.drawAtom(p.atom, isDark);
         }
 
@@ -1925,12 +1884,12 @@
         }
       }
 
-      drawBond(b, isDark) {
+      drawBond(b) {
         const s = b.source;
         const t = b.target;
         // Semi-transparent node colors for connection lines (DESIGN.md Section 5)
-        const c1 = s.meta.rgba || 'rgba(13, 148, 136, 0.55)';
-        const c2 = t.meta.rgba || 'rgba(13, 148, 136, 0.55)';
+        const c1 = s.meta.rgba;
+        const c2 = t.meta.rgba;
 
         const dx = t.screenX - s.screenX;
         const dy = t.screenY - s.screenY;
@@ -2010,7 +1969,7 @@
         this.ctx.restore();
 
         if (this.labelMode !== 'none') {
-          this.drawAtomLabel(a, isDark);
+          this.drawAtomLabel(a);
         }
 
         if (this.measureAtoms.includes(a) || this.hoveredAtom === a) {
@@ -2024,7 +1983,7 @@
         }
       }
 
-      drawAtomLabel(a, isDark) {
+      drawAtomLabel(a) {
         let text = '';
         if (this.labelMode === 'symbol') text = a.symbol;
         else if (this.labelMode === 'index') text = `${a.index}`;
