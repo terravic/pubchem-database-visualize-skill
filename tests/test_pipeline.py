@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 import sys
+from unittest.mock import MagicMock
 
 import jsonschema
 import pytest
@@ -128,14 +129,14 @@ def test_pipeline_live_network_failure_returns_exit_2(monkeypatch: pytest.Monkey
     monkeypatch.setattr(
         PubChemClient,
         "resolve",
-        lambda self, **kwargs: (_ for _ in ()).throw(PubChemNetworkError("DNS unreachable")),
+        MagicMock(side_effect=PubChemNetworkError("DNS unreachable")),
     )
     assert execute_pipeline(name="aspirin", output_dir=str(tmp_path / "net_fail"), mock=False) == 2
 
     monkeypatch.setattr(
         PubChemClient,
         "resolve",
-        lambda self, **kwargs: (_ for _ in ()).throw(PubChemRateLimitError("HTTP 429")),
+        MagicMock(side_effect=PubChemRateLimitError("HTTP 429")),
     )
     assert execute_pipeline(name="aspirin", output_dir=str(tmp_path / "rl_fail"), mock=False) == 2
 

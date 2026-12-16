@@ -7,7 +7,7 @@
   <title>Molecular Evaluation Dashboard</title>
   <style>
     :root {
-      /* Dark Mode Specifications (DESIGN.md Section 3) */
+      /* Dark Mode Tokens */
       --bg-canvas: #0D0E11;
       --bg-surface: #16171D;
       --bg-hover: rgba(236, 232, 226, 0.04);
@@ -15,7 +15,7 @@
       --text-primary: #ECE8E2;
       --text-secondary: #9A9895;
 
-      /* Data Visualization Color Palette (DESIGN.md Section 5) */
+      /* Data Visualization Palette */
       --viz-teal: #0D9488;
       --viz-amber: #D97706;
       --viz-indigo: #4F46E5;
@@ -28,17 +28,18 @@
       --tint-indigo: rgba(79, 70, 229, 0.14);
       --tint-rose: rgba(225, 29, 72, 0.14);
 
-      /* Typography (DESIGN.md Section 1 & 4: DM Sans + IBM Plex Mono) */
+      /* Typography */
       --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
       --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-      /* Geometry (DESIGN.md Section 3: 6px to 8px border-radius) */
+      /* Geometry */
       --radius-card: 8px;
       --radius-control: 6px;
+      color-scheme: dark;
     }
 
-    body.light-theme {
-      /* Light Mode Specifications (DESIGN.md Section 3) */
+    :root[data-theme="light"] {
+      /* Light Mode Tokens */
       --bg-canvas: #FAFAF9;
       --bg-surface: #FFFFFF;
       --bg-hover: rgba(28, 25, 23, 0.03);
@@ -50,6 +51,7 @@
       --tint-amber: rgba(217, 119, 6, 0.10);
       --tint-indigo: rgba(79, 70, 229, 0.10);
       --tint-rose: rgba(225, 29, 72, 0.10);
+      color-scheme: light;
     }
 
     * {
@@ -113,7 +115,7 @@
       gap: 10px;
     }
 
-    /* Status Indicators: Shown only for critical/warning states (DESIGN.md Section 1) */
+    /* Status Indicators: Shown only for critical/warning states */
     .alert-pill {
       font-family: var(--font-mono);
       font-size: 11px;
@@ -141,50 +143,56 @@
       border-color: var(--viz-rose);
     }
 
-    /* Single Textless Minimalist Icon Theme Toggle (DESIGN.md Section 3) */
-    .theme-toggle-btn {
-      background-color: var(--bg-surface);
+    /* Icon-Only 3-Way Theme Selector (Light / Dark / System) */
+    .theme-selector {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      background-color: var(--bg-canvas);
       border: 1px solid var(--border-color);
-      color: var(--text-primary);
-      width: 34px;
-      height: 34px;
       border-radius: var(--radius-control);
+    }
+
+    .theme-selector-btn {
+      background-color: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      width: 28px;
+      height: 28px;
+      border-radius: calc(var(--radius-control) - 2px);
       display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
       padding: 0;
-      transition: border-color 0.15s ease, background-color 0.15s ease;
+      transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
     }
 
-    .theme-toggle-btn:hover {
+    .theme-selector-btn:hover {
+      color: var(--text-primary);
       background-color: var(--bg-hover);
+    }
+
+    .theme-selector-btn:focus-visible {
+      outline: 2px solid var(--viz-teal);
+      outline-offset: 1px;
+    }
+
+    .theme-selector-btn[aria-pressed="true"] {
+      background-color: var(--tint-teal);
+      color: var(--viz-teal);
       border-color: var(--viz-teal);
     }
 
-    .theme-icon {
-      width: 16px;
-      height: 16px;
-      stroke: currentColor;
-    }
-
-    body.dark-theme .moon-icon {
-      display: none;
-    }
-
-    body.dark-theme .sun-icon {
+    .theme-selector-btn svg {
+      width: 15px;
+      height: 15px;
       display: block;
+      pointer-events: none;
     }
 
-    body.light-theme .sun-icon {
-      display: none;
-    }
-
-    body.light-theme .moon-icon {
-      display: block;
-    }
-
-    /* Flat Bento Grid Layout (DESIGN.md Section 1: No Card-in-Card Nesting) */
+    /* Flat Bento Grid Layout */
     .bento-grid-2 {
       display: grid;
       grid-template-columns: 1.15fr 0.85fr;
@@ -301,6 +309,8 @@
     /* Floating Atom Inspector Tooltip */
     .atom-tooltip {
       position: absolute;
+      left: 0;
+      top: 0;
       background-color: var(--bg-surface);
       border: 1px solid var(--border-color);
       border-radius: var(--radius-control);
@@ -310,6 +320,7 @@
       z-index: 25;
       min-width: 185px;
       display: none;
+      will-change: transform;
     }
 
     .atom-tooltip-header {
@@ -421,7 +432,7 @@
       align-items: center;
     }
 
-    /* Monospaced Tabular Lists & Hairline Dividers (DESIGN.md Section 4) */
+    /* Monospaced Tabular Lists & Hairline Dividers */
     .kv-list {
       display: flex;
       flex-direction: column;
@@ -464,7 +475,7 @@
       white-space: nowrap;
     }
 
-    /* Density / Threshold Mini-Bar (DESIGN.md Section 5) */
+    /* Density / Threshold Mini-Bar */
     .metric-bar-track {
       width: 56px;
       height: 5px;
@@ -628,7 +639,7 @@
       border: 1px solid var(--viz-indigo);
     }
 
-    /* Monospaced Data Tables (DESIGN.md Section 4) */
+    /* Monospaced Data Tables */
     .data-table {
       width: 100%;
       border-collapse: collapse;
@@ -689,8 +700,28 @@
       border-radius: 3px;
     }
   </style>
+  <script>
+    // Apply data-theme before first paint to prevent a flash of the wrong color scheme.
+    (function () {
+      let pref = 'system';
+      try {
+        const stored = localStorage.getItem('theme_preference');
+        if (stored === 'light' || stored === 'dark' || stored === 'system') {
+          pref = stored;
+        }
+      } catch (_) {}
+      const prefersDark = typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        : true;
+      let effective = pref;
+      if (pref === 'system') {
+        effective = prefersDark ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', effective);
+    })();
+  </script>
 </head>
-<body class="dark-theme">
+<body>
   <div class="dashboard-shell">
     <!-- Top Header Bar -->
     <header class="top-bar">
@@ -701,23 +732,25 @@
       <div class="header-actions">
         <span class="alert-pill" id="badge-ro5"></span>
         <span class="alert-pill" id="badge-ghs"></span>
-        <!-- Single Textless Minimalist Theme Switcher Icon Button -->
-        <button class="theme-toggle-btn" id="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle Light or Dark Theme">
-          <svg class="theme-icon sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="5"></circle>
-            <line x1="12" y1="1" x2="12" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="23"></line>
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-            <line x1="1" y1="12" x2="3" y2="12"></line>
-            <line x1="21" y1="12" x2="23" y2="12"></line>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-          </svg>
-          <svg class="theme-icon moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-        </button>
+        <div id="themeSelector" class="theme-selector" role="group" aria-label="Color theme">
+          <button type="button" id="themeBtnLight" class="theme-selector-btn" data-theme="light" title="Light theme" aria-label="Light theme" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+            </svg>
+          </button>
+          <button type="button" id="themeBtnDark" class="theme-selector-btn" data-theme="dark" title="Dark theme" aria-label="Dark theme" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+          <button type="button" id="themeBtnSystem" class="theme-selector-btn" data-theme="system" title="System theme" aria-label="System theme" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+              <path d="M8 21h8M12 17v4"></path>
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -940,51 +973,167 @@
       line: 'btn-wireframe'
     };
 
+    const LABEL_MODES = ['symbol', 'index', 'full', 'none'];
+    const LABEL_MODE_TEXT = {
+      symbol: 'Labels: Symbol',
+      index: 'Labels: Index',
+      full: 'Labels: Full',
+      none: 'Labels: Off'
+    };
+    const LABEL_FONTS = {
+      9: "600 9px 'IBM Plex Mono', monospace",
+      10: "600 10px 'IBM Plex Mono', monospace",
+      11: "600 11px 'IBM Plex Mono', monospace",
+      12: "600 12px 'IBM Plex Mono', monospace"
+    };
+
     const GHS_SEVERITY = { DANGER: 'critical', WARNING: 'warning' };
+    const RO5_SEVERITY = { BORDERLINE: 'warning', VIOLATION: 'critical' };
+
+    const THEME_COLORS = {
+      dark: {
+        atomStroke: '#0D0E11',
+        surfaceFill: 'rgba(13, 148, 136, 0.12)',
+        badgeBg: '#16171D',
+        grid: '#292A30',
+        label: '#9A9895'
+      },
+      light: {
+        atomStroke: '#FFFFFF',
+        surfaceFill: 'rgba(13, 148, 136, 0.09)',
+        badgeBg: '#FFFFFF',
+        grid: '#E7E5E4',
+        label: '#787774'
+      }
+    };
+
+    const DRUG_LIKENESS_DESCRIPTORS = [
+      { key: 'molecular_weight', propLabel: 'Molecular Weight', matrixLabel: 'Molecular Weight', radarLabel: 'MW (500)', limit: 500, radarMax: 600, propDigits: 2, propSuffix: ' g/mol', matrixDigits: 1, matrixSuffix: ' Da', limitText: '≤ 500 Da', missingText: '-' },
+      { key: 'xlogp', propLabel: 'Partition Coefficient (XLogP)', matrixLabel: 'XLogP', radarLabel: 'XLogP (5)', limit: 5.0, radarMax: 8, propDigits: 2, propSuffix: '', matrixDigits: 2, matrixSuffix: '', limitText: '≤ 5.0', missingText: 'N/A', clampZero: true, allowNullOk: true },
+      { key: 'h_bond_donors', propLabel: 'H-Bond Donors (HBD)', matrixLabel: 'H-Bond Donors', radarLabel: 'HBD (5)', limit: 5, radarMax: 8, limitText: '≤ 5', missingText: '-' },
+      { key: 'h_bond_acceptors', propLabel: 'H-Bond Acceptors (HBA)', matrixLabel: 'H-Bond Acceptors', radarLabel: 'HBA (10)', limit: 10, radarMax: 15, limitText: '≤ 10', missingText: '-' },
+      { key: 'tpsa', propLabel: 'Polar Surface Area (TPSA)', matrixLabel: 'TPSA', radarLabel: 'TPSA (140)', limit: 140, radarMax: 200, propDigits: 1, propSuffix: ' Å²', matrixDigits: 1, matrixSuffix: ' Å²', limitText: '≤ 140 Å²', missingText: '-' },
+      { key: 'rotatable_bonds', propLabel: 'Rotatable Bonds', matrixLabel: 'Rotatable Bonds', radarLabel: 'RotB (10)', limit: 10, radarMax: 15, limitText: '≤ 10', missingText: '-' }
+    ];
+
+    const STYLE_CONFIG = {
+      ballstick: { minR: 4, vdwMul: 8.2, bondWidth: 4.8 },
+      stick:     { minR: 3, vdwMul: 4.2, bondWidth: 7.5 },
+      sphere:    { minR: 6, vdwMul: 17.5, bondWidth: 3.2 },
+      line:      { minR: 2.5, vdwMul: 0, bondWidth: 1.8 }
+    };
+
+    const BOND_ORDER_OFFSETS = {
+      2: { widthMul: 0.55, offsetMul: 0.72, signs: [1, -1] },
+      3: { widthMul: 0.45, offsetMul: 0.92, signs: [0, 1, -1] }
+    };
 
     // ==========================================
     // 1. THEME ENGINE & SAFE UTILITIES
     // ==========================================
+    const HTML_ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    const HTML_ESCAPE_RE = /[&<>"']/g;
+
     function escapeHtml(value) {
-      if (value === null || value === undefined) return '';
-      return String(value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
+      return value == null ? '' : String(value).replace(HTML_ESCAPE_RE, (ch) => HTML_ESCAPE_MAP[ch]);
+    }
+
+    function clamp(value, min, max) {
+      return Math.min(Math.max(value, min), max);
+    }
+
+    function formatNumber(val, digits, suffix = '') {
+      if (val == null || !Number.isFinite(Number(val))) return null;
+      return `${Number(val).toFixed(digits)}${suffix}`;
+    }
+
+    function formatScalar(val, fallback = '-') {
+      return val != null ? escapeHtml(val) : fallback;
+    }
+
+    function renderMetricBar(val, max) {
+      if (val == null || !Number.isFinite(Number(val))) return '';
+      const num = Number(val);
+      const pct = clamp((num / max) * 100, 4, 100);
+      const color = num > max ? 'var(--viz-rose)' : 'var(--viz-teal)';
+      return `<div class="metric-bar-track"><div class="metric-bar-fill" style="width:${pct.toFixed(0)}%;background:${color};"></div></div>`;
+    }
+
+    const THEME_STORAGE_KEY = 'theme_preference';
+    const VALID_THEMES = new Set(['light', 'dark', 'system']);
+    const systemThemeQuery = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+
+    let currentThemePreference = 'system';
+    let currentEffectiveTheme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+    let currentIsDark = currentEffectiveTheme !== 'light';
+    let cachedThemeButtons = [];
+
+    function isDarkTheme() {
+      return currentIsDark;
+    }
+
+    function getThemeColors() {
+      return currentIsDark ? THEME_COLORS.dark : THEME_COLORS.light;
+    }
+
+    function applyTheme(pref, { persist = true, refresh = true } = {}) {
+      const normalized = VALID_THEMES.has(pref) ? pref : 'system';
+      currentThemePreference = normalized;
+
+      let effective = normalized;
+      if (normalized === 'system') {
+        effective = (!systemThemeQuery || systemThemeQuery.matches) ? 'dark' : 'light';
+      }
+
+      const prevEffective = currentEffectiveTheme;
+      currentEffectiveTheme = effective;
+      currentIsDark = effective !== 'light';
+      document.documentElement.setAttribute('data-theme', effective);
+
+      for (const btn of cachedThemeButtons) {
+        btn.setAttribute('aria-pressed', btn.dataset.theme === normalized ? 'true' : 'false');
+      }
+
+      if (persist) {
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, normalized);
+        } catch (_) {
+          // Ignore storage write failures in restricted browser contexts.
+        }
+      }
+
+      if (refresh && effective !== prevEffective) {
+        if (DATA) renderRadarChart(DATA.properties || {});
+        if (window.viewer3d) window.viewer3d.render();
+      }
     }
 
     function initTheme() {
-      let savedTheme = 'dark';
+      let savedTheme = 'system';
       try {
-        savedTheme = localStorage.getItem('theme_preference') || 'dark';
+        const stored = localStorage.getItem(THEME_STORAGE_KEY);
+        if (VALID_THEMES.has(stored)) savedTheme = stored;
       } catch (_) {
         // Ignore SecurityError in sandboxed or opaque file:// origins.
       }
-      setTheme(savedTheme);
-    }
 
-    function toggleTheme() {
-      const isDark = document.body.classList.contains('dark-theme');
-      setTheme(isDark ? 'light' : 'dark');
-      if (DATA) {
-        renderRadarChart(DATA.properties || {});
+      cachedThemeButtons = Array.from(
+        document.querySelectorAll('#themeSelector .theme-selector-btn[data-theme]')
+      );
+      for (const btn of cachedThemeButtons) {
+        btn.addEventListener('click', () => applyTheme(btn.dataset.theme));
       }
-    }
 
-    function setTheme(theme) {
-      const isLight = theme === 'light';
-      document.body.classList.toggle('light-theme', isLight);
-      document.body.classList.toggle('dark-theme', !isLight);
-      try {
-        localStorage.setItem('theme_preference', isLight ? 'light' : 'dark');
-      } catch (_) {
-        // Ignore storage write failures in restricted browser contexts.
-      }
-      if (window.viewer3d) {
-        window.viewer3d.render();
-      }
+      applyTheme(savedTheme, { persist: false, refresh: false });
+
+      if (!systemThemeQuery || typeof systemThemeQuery.addEventListener !== 'function') return;
+      systemThemeQuery.addEventListener('change', () => {
+        if (currentThemePreference === 'system') {
+          applyTheme('system', { persist: false, refresh: true });
+        }
+      });
     }
 
     function setAlertPill(id, text, severity) {
@@ -1007,7 +1156,7 @@
     function renderStatementList(id, items, colorVar, emptyText, defaultCode = '') {
       const el = document.getElementById(id);
       if (items && items.length > 0) {
-        el.innerHTML = items.map(item => `
+        el.innerHTML = items.map((item) => `
           <div class="statement-row">
             <span class="statement-code" style="color: ${colorVar};">${escapeHtml(item.code || defaultCode)}</span>
             <span class="statement-text">${escapeHtml(item.statement || '')}</span>
@@ -1031,22 +1180,22 @@
         ta.style.pointerEvents = 'none';
         document.body.appendChild(ta);
         ta.select();
-        const ok = document.execCommand && document.execCommand('copy');
+        const ok = Boolean(document.execCommand && document.execCommand('copy'));
         document.body.removeChild(ta);
-        mark(ok ? 'Copied' : 'Failed', !!ok);
+        mark(ok);
       } catch (_) {
         // Fallback copy can fail when execCommand is unavailable or blocked.
-        mark('Failed', false);
+        mark(false);
       }
     }
 
     function copyText(btn, text) {
       if (!text) return;
-      const mark = (label, ok) => {
+      const mark = (succeeded) => {
         const origText = btn.dataset.origLabel || btn.textContent;
         btn.dataset.origLabel = origText;
-        btn.textContent = label;
-        btn.classList.toggle('copied', !!ok);
+        btn.textContent = succeeded ? 'Copied' : 'Failed';
+        btn.classList.toggle('copied', succeeded);
         setTimeout(() => {
           btn.textContent = origText;
           btn.classList.remove('copied');
@@ -1054,7 +1203,7 @@
       };
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         navigator.clipboard.writeText(text)
-          .then(() => mark('Copied', true))
+          .then(() => mark(true))
           .catch(() => fallbackCopy(text, mark));
       } else {
         fallbackCopy(text, mark);
@@ -1062,20 +1211,9 @@
     }
 
     // ==========================================
-    // 3. MAIN INITIALIZATION
+    // 3. DASHBOARD SECTION RENDERERS & INIT
     // ==========================================
-    function init() {
-      initTheme();
-
-      if (!DATA) {
-        document.getElementById('compound-name').textContent = 'No Compound Data Loaded';
-        return;
-      }
-
-      const ids = DATA.identifiers || {};
-      const p = DATA.properties || {};
-
-      // Header Identity
+    function renderHeader(ids, ro5, signalWord) {
       document.getElementById('compound-name').textContent = ids.iupac_name || `CID ${DATA.cid}`;
       document.getElementById('compound-subtitle').textContent =
         `CID ${DATA.cid}  ·  ${ids.molecular_formula || '-'}  ·  ${ids.inchi_key || '-'}`;
@@ -1083,37 +1221,21 @@
       document.getElementById('conformer-coord-meta').textContent =
         DATA.has_3d_conformer ? '3D Conformer Coordinates' : '2D Coordinate Projection';
 
-      // Status Pills: Only display when in warning or critical/violation state (DESIGN.md Section 1)
-      const ro5 = (DATA.drug_likeness && DATA.drug_likeness.lipinski_rule_of_five) || { status: 'COMPLIANT', violations: 0, violation_details: [] };
-      const ro5Severity = { BORDERLINE: 'warning', VIOLATION: 'critical' }[ro5.status];
-      const ro5Label = ro5.status === 'BORDERLINE' ? `Ro5 Borderline (${ro5.violations})` : `Ro5 Violation (${ro5.violations})`;
-      setAlertPill('badge-ro5', ro5Label, ro5Severity);
+      const ro5Label = ro5.status === 'BORDERLINE'
+        ? `Ro5 Borderline (${ro5.violations})`
+        : `Ro5 Violation (${ro5.violations})`;
+      setAlertPill('badge-ro5', ro5Label, RO5_SEVERITY[ro5.status]);
+      setAlertPill('badge-ghs', `GHS: ${signalWord}`, GHS_SEVERITY[signalWord]);
+    }
 
-      const signalWord = (DATA.safety && DATA.safety.signal_word) || 'NOT_CLASSIFIED';
-      const ghsSeverity = GHS_SEVERITY[signalWord];
-      setAlertPill('badge-ghs', `GHS: ${signalWord}`, ghsSeverity);
-
-      // Populate Physicochemical Descriptors
-      const propsList = document.getElementById('properties-list');
-      const renderBar = (val, max) => {
-        if (val === null || val === undefined || !Number.isFinite(Number(val))) return '';
-        const pct = Math.min(Math.max((val / max) * 100, 4), 100);
-        const color = val > max ? 'var(--viz-rose)' : 'var(--viz-teal)';
-        return `<div class="metric-bar-track"><div class="metric-bar-fill" style="width:${pct.toFixed(0)}%;background:${color};"></div></div>`;
-      };
-
-      const fmtNum = (val, digits, suffix = '') => {
-        if (val === null || val === undefined || !Number.isFinite(Number(val))) return null;
-        return `${Number(val).toFixed(digits)}${suffix}`;
-      };
-
+    function renderPropertiesPanel(ids, props) {
       const copyValues = {
         formula: ids.molecular_formula || '',
         smiles: ids.canonical_smiles || '',
         inchi_key: ids.inchi_key || ''
       };
 
-      propsList.innerHTML = `
+      const copyRowsHtml = `
         <div class="kv-item">
           <span class="kv-key">Molecular Formula</span>
           <div class="kv-val-group">
@@ -1135,133 +1257,99 @@
             <button class="copy-btn" type="button" data-copy-key="inchi_key">Copy</button>
           </div>
         </div>
-        <div class="kv-item">
-          <span class="kv-key">Molecular Weight</span>
-          <div class="kv-val-group">
-            ${renderBar(p.molecular_weight, 500)}
-            <span class="kv-val">${fmtNum(p.molecular_weight, 2, ' g/mol') || '-'}</span>
-          </div>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">Partition Coefficient (XLogP)</span>
-          <div class="kv-val-group">
-            ${renderBar(p.xlogp != null ? Math.max(0, Number(p.xlogp)) : null, 5.0)}
-            <span class="kv-val">${fmtNum(p.xlogp, 2) || 'N/A'}</span>
-          </div>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">H-Bond Donors (HBD)</span>
-          <div class="kv-val-group">
-            ${renderBar(p.h_bond_donors, 5)}
-            <span class="kv-val">${p.h_bond_donors != null ? escapeHtml(p.h_bond_donors) : '-'}</span>
-          </div>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">H-Bond Acceptors (HBA)</span>
-          <div class="kv-val-group">
-            ${renderBar(p.h_bond_acceptors, 10)}
-            <span class="kv-val">${p.h_bond_acceptors != null ? escapeHtml(p.h_bond_acceptors) : '-'}</span>
-          </div>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">Polar Surface Area (TPSA)</span>
-          <div class="kv-val-group">
-            ${renderBar(p.tpsa, 140)}
-            <span class="kv-val">${fmtNum(p.tpsa, 1, ' Å²') || '-'}</span>
-          </div>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">Rotatable Bonds</span>
-          <div class="kv-val-group">
-            ${renderBar(p.rotatable_bonds, 10)}
-            <span class="kv-val">${p.rotatable_bonds != null ? escapeHtml(p.rotatable_bonds) : '-'}</span>
-          </div>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">Heavy Atom Count</span>
-          <span class="kv-val">${p.heavy_atoms != null ? escapeHtml(p.heavy_atoms) : '-'}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">Exact Mass</span>
-          <span class="kv-val">${fmtNum(p.exact_mass, 4, ' Da') || '-'}</span>
-        </div>
-        <div class="kv-item">
-          <span class="kv-key">Structural Complexity</span>
-          <span class="kv-val">${fmtNum(p.complexity, 1) || '-'}</span>
-        </div>
       `;
 
-      propsList.querySelectorAll('.copy-btn[data-copy-key]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          copyText(btn, copyValues[btn.dataset.copyKey] || '');
-        });
+      const descriptorRows = DRUG_LIKENESS_DESCRIPTORS.map((desc) => {
+        const raw = props[desc.key];
+        const barVal = desc.clampZero ? (raw != null ? Math.max(0, Number(raw)) : null) : raw;
+        const formatted = desc.propDigits != null
+          ? (formatNumber(raw, desc.propDigits, desc.propSuffix) || desc.missingText)
+          : formatScalar(raw, desc.missingText);
+        return `
+          <div class="kv-item">
+            <span class="kv-key">${desc.propLabel}</span>
+            <div class="kv-val-group">
+              ${renderMetricBar(barVal, desc.limit)}
+              <span class="kv-val">${formatted}</span>
+            </div>
+          </div>
+        `;
       });
 
-      // Populate Rule Compliance
-      const veber = (DATA.drug_likeness && DATA.drug_likeness.veber_rule) || { status: 'COMPLIANT', violations: 0, violation_details: [] };
+      const extraRows = [
+        { label: 'Heavy Atom Count', text: formatScalar(props.heavy_atoms) },
+        { label: 'Exact Mass', text: formatNumber(props.exact_mass, 4, ' Da') || '-' },
+        { label: 'Structural Complexity', text: formatNumber(props.complexity, 1) || '-' }
+      ].map((row) => `
+        <div class="kv-item">
+          <span class="kv-key">${row.label}</span>
+          <span class="kv-val">${row.text}</span>
+        </div>
+      `);
+
+      const propsList = document.getElementById('properties-list');
+      propsList.innerHTML = [copyRowsHtml, ...descriptorRows, ...extraRows].join('');
+      propsList.querySelectorAll('.copy-btn[data-copy-key]').forEach((btn) => {
+        btn.addEventListener('click', () => copyText(btn, copyValues[btn.dataset.copyKey] || ''));
+      });
+    }
+
+    function renderRuleCompliance(props, ro5, veber) {
       renderRuleSummary('ro5', ro5, 4, 'MW ≤ 500, XLogP ≤ 5, HBD ≤ 5, HBA ≤ 10');
       renderRuleSummary('veber', veber, 2, 'RotB ≤ 10, TPSA ≤ 140 Å²');
 
-      const matrixEl = document.getElementById('rule-matrix-list');
-      if (matrixEl) {
-        const checks = [
-          { name: 'Molecular Weight', val: fmtNum(p.molecular_weight, 1, ' Da') || '-', limit: '≤ 500 Da', ok: (Number(p.molecular_weight) || 0) <= 500 },
-          { name: 'XLogP', val: fmtNum(p.xlogp, 2) || '-', limit: '≤ 5.0', ok: p.xlogp == null || Number(p.xlogp) <= 5.0 },
-          { name: 'H-Bond Donors', val: p.h_bond_donors != null ? escapeHtml(p.h_bond_donors) : '-', limit: '≤ 5', ok: (Number(p.h_bond_donors) || 0) <= 5 },
-          { name: 'H-Bond Acceptors', val: p.h_bond_acceptors != null ? escapeHtml(p.h_bond_acceptors) : '-', limit: '≤ 10', ok: (Number(p.h_bond_acceptors) || 0) <= 10 },
-          { name: 'TPSA', val: fmtNum(p.tpsa, 1, ' Å²') || '-', limit: '≤ 140 Å²', ok: (Number(p.tpsa) || 0) <= 140 },
-          { name: 'Rotatable Bonds', val: p.rotatable_bonds != null ? escapeHtml(p.rotatable_bonds) : '-', limit: '≤ 10', ok: (Number(p.rotatable_bonds) || 0) <= 10 }
-        ];
-        matrixEl.innerHTML = checks.map(c => `
+      document.getElementById('rule-matrix-list').innerHTML = DRUG_LIKENESS_DESCRIPTORS.map((desc) => {
+        const raw = props[desc.key];
+        const val = desc.matrixDigits != null
+          ? (formatNumber(raw, desc.matrixDigits, desc.matrixSuffix) || '-')
+          : formatScalar(raw);
+        const ok = (desc.allowNullOk && raw == null) || (Number(raw) || 0) <= desc.limit;
+        return `
           <div class="kv-item">
-            <span class="kv-key">${c.name}</span>
-            <span class="kv-val" style="color: ${c.ok ? 'var(--text-primary)' : 'var(--viz-rose)'};">${c.val} <span style="color: var(--text-secondary);">/ ${c.limit}</span></span>
+            <span class="kv-key">${desc.matrixLabel}</span>
+            <span class="kv-val" style="color: ${ok ? 'var(--text-primary)' : 'var(--viz-rose)'};">${val} <span style="color: var(--text-secondary);">/ ${desc.limitText}</span></span>
           </div>
-        `).join('');
-      }
+        `;
+      }).join('');
+    }
 
-      // Render Radar Chart
-      renderRadarChart(p);
-
-      // Populate GHS Hazard Classification
-      setAlertPill('safety-signal-badge', signalWord, ghsSeverity);
-      const safety = DATA.safety || {};
+    function renderSafetyPanel(safety, signalWord) {
+      setAlertPill('safety-signal-badge', signalWord, GHS_SEVERITY[signalWord]);
       renderStatementList('hazard-statements', safety.hazard_statements, 'var(--viz-rose)', 'No mandatory GHS hazard classifications filed.');
       renderStatementList('precautionary-statements', safety.precautionary_statements, 'var(--viz-amber)', 'No precautionary codes filed.', 'P-CODE');
+    }
 
-      // Populate Clinical Pharmacology
-      const pharma = DATA.pharmacology || {};
+    function renderPharmacologyPanel(pharma) {
       document.getElementById('pharma-moa').textContent = pharma.mechanism_of_action || 'Not cataloged.';
       document.getElementById('pharma-indications').textContent = pharma.indications || 'Not cataloged.';
 
       const targetsDiv = document.getElementById('pharma-targets');
-      if (pharma.targets && pharma.targets.length > 0) {
-        targetsDiv.innerHTML = pharma.targets.map(t => `<span class="target-tag">${escapeHtml(t)}</span>`).join('');
-      } else {
-        targetsDiv.innerHTML = '<span style="font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);">None cataloged</span>';
-      }
+      targetsDiv.innerHTML = pharma.targets && pharma.targets.length > 0
+        ? pharma.targets.map((t) => `<span class="target-tag">${escapeHtml(t)}</span>`).join('')
+        : '<span style="font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary);">None cataloged</span>';
+    }
 
-      // Populate BioAssays (Monospaced table, no decorative "Active" pills on every row)
-      const bio = DATA.bioassays || {};
+    function renderBioassaysTable(bio) {
       document.getElementById('bioassay-ratio').textContent = `Tested: ${bio.total_tested || 0} | Active: ${bio.total_active || 0}`;
       const assayTbody = document.getElementById('bioassays-tbody');
       if (bio.active_assays && bio.active_assays.length > 0) {
-        assayTbody.innerHTML = bio.active_assays.map(a => `
+        assayTbody.innerHTML = bio.active_assays.map((a) => `
           <tr>
             <td class="code-id">${escapeHtml(a.aid)}</td>
             <td>${a.target ? `${escapeHtml(a.target)} — ${escapeHtml(a.name || '')}` : escapeHtml(a.name || 'BioAssay')}</td>
             <td style="color: var(--viz-emerald);">${escapeHtml(a.activity)}</td>
           </tr>
         `).join('');
-      } else {
-        assayTbody.innerHTML = '<tr><td colspan="3" style="color: var(--text-secondary);">Zero active bioassay records</td></tr>';
+        return;
       }
+      assayTbody.innerHTML = '<tr><td colspan="3" style="color: var(--text-secondary);">Zero active bioassay records</td></tr>';
+    }
 
-      // Populate Structural Analogs with High-Contrast Similarity Density Bar
+    function renderAnalogsTable(analogs) {
       const analogTbody = document.getElementById('analogs-tbody');
-      if (DATA.analogs && DATA.analogs.length > 0) {
-        analogTbody.innerHTML = DATA.analogs.map(an => {
-          const pct = Math.min(Math.max((an.similarity_score || 0) * 100, 0), 100);
+      if (analogs && analogs.length > 0) {
+        analogTbody.innerHTML = analogs.map((an) => {
+          const pct = clamp((an.similarity_score || 0) * 100, 0, 100);
           return `
             <tr>
               <td class="code-id">${escapeHtml(an.cid)}</td>
@@ -1278,9 +1366,35 @@
             </tr>
           `;
         }).join('');
-      } else {
-        analogTbody.innerHTML = '<tr><td colspan="4" style="color: var(--text-secondary);">No analogs above similarity threshold</td></tr>';
+        return;
       }
+      analogTbody.innerHTML = '<tr><td colspan="4" style="color: var(--text-secondary);">No analogs above similarity threshold</td></tr>';
+    }
+
+    function init() {
+      initTheme();
+
+      if (!DATA) {
+        document.getElementById('compound-name').textContent = 'No Compound Data Loaded';
+        return;
+      }
+
+      const ids = DATA.identifiers || {};
+      const props = DATA.properties || {};
+      const defaultRule = { status: 'COMPLIANT', violations: 0, violation_details: [] };
+      const ro5 = (DATA.drug_likeness && DATA.drug_likeness.lipinski_rule_of_five) || defaultRule;
+      const veber = (DATA.drug_likeness && DATA.drug_likeness.veber_rule) || defaultRule;
+      const safety = DATA.safety || {};
+      const signalWord = safety.signal_word || 'NOT_CLASSIFIED';
+
+      renderHeader(ids, ro5, signalWord);
+      renderPropertiesPanel(ids, props);
+      renderRuleCompliance(props, ro5, veber);
+      renderRadarChart(props);
+      renderSafetyPanel(safety, signalWord);
+      renderPharmacologyPanel(DATA.pharmacology || {});
+      renderBioassaysTable(DATA.bioassays || {});
+      renderAnalogsTable(DATA.analogs);
 
       window.viewer3d = new Molecule3DViewer('molviewer');
     }
@@ -1288,56 +1402,51 @@
     // ==========================================
     // 4. 3D MOLECULAR VIEWER CONTROLS
     // ==========================================
+    function syncMeasurementUI(active, hintText = 'Select 2 atoms') {
+      const btn = document.getElementById('btn-measure');
+      const hint = document.getElementById('measurement-hint');
+      if (btn) btn.classList.toggle('active', active);
+      if (hint) {
+        hint.style.display = active ? 'inline-flex' : 'none';
+        if (active) hint.textContent = hintText;
+      }
+    }
+
+    function toggleViewerFlag(methodName, btnId) {
+      if (!window.viewer3d) return;
+      const active = window.viewer3d[methodName]();
+      const btn = document.getElementById(btnId);
+      if (btn) btn.classList.toggle('active', active);
+    }
+
     function setStyle(styleType) {
       for (const [style, btnId] of Object.entries(STYLE_BUTTON_IDS)) {
         const btn = document.getElementById(btnId);
         if (btn) btn.classList.toggle('active', style === styleType);
       }
-      if (window.viewer3d) {
-        window.viewer3d.setStyle(styleType);
-      }
+      if (window.viewer3d) window.viewer3d.setStyle(styleType);
     }
 
     function toggleSurface() {
-      if (window.viewer3d) {
-        const active = window.viewer3d.toggleSurface();
-        const btn = document.getElementById('btn-surface');
-        if (btn) btn.classList.toggle('active', active);
-      }
+      toggleViewerFlag('toggleSurface', 'btn-surface');
     }
 
     function toggleSpin() {
-      if (window.viewer3d) {
-        const active = window.viewer3d.toggleSpin();
-        const btn = document.getElementById('btn-spin');
-        if (btn) btn.classList.toggle('active', active);
-      }
+      toggleViewerFlag('toggleSpin', 'btn-spin');
     }
 
     function toggleMeasurement() {
-      if (window.viewer3d) {
-        const active = window.viewer3d.toggleMeasurement();
-        const btn = document.getElementById('btn-measure');
-        const hint = document.getElementById('measurement-hint');
-        if (btn) {
-          btn.classList.toggle('active', active);
-        }
-        if (hint) {
-          hint.style.display = active ? 'inline-flex' : 'none';
-          hint.textContent = 'Select 2 atoms';
-        }
-      }
+      if (!window.viewer3d) return;
+      syncMeasurementUI(window.viewer3d.toggleMeasurement());
     }
 
     function toggleLabels() {
-      if (window.viewer3d) {
-        const mode = window.viewer3d.toggleLabelMode();
-        const btn = document.getElementById('btn-label-toggle');
-        if (btn) {
-          const modeLabels = { 'symbol': 'Labels: Symbol', 'index': 'Labels: Index', 'full': 'Labels: Full', 'none': 'Labels: Off' };
-          btn.textContent = modeLabels[mode] || 'Labels';
-          btn.classList.toggle('active', mode !== 'none');
-        }
+      if (!window.viewer3d) return;
+      const mode = window.viewer3d.toggleLabelMode();
+      const btn = document.getElementById('btn-label-toggle');
+      if (btn) {
+        btn.textContent = LABEL_MODE_TEXT[mode] || 'Labels';
+        btn.classList.toggle('active', mode !== 'none');
       }
     }
 
@@ -1358,77 +1467,84 @@
     }
 
     // ==========================================
-    // 5. 3D MOLECULAR ENGINE (DESIGN.MD PALETTE)
+    // 5. 3D MOLECULAR ENGINE
     // ==========================================
-    // Mapped strictly to DESIGN.md Section 5 Data Visualization Palette:
-    // Vibrant Teal (#0D9488), Vivid Indigo (#4F46E5), Deep Rose (#E11D48),
-    // Energetic Amber (#D97706), Functional Emerald (#059669). Zero purple/lavender.
     const ELEMENT_REGISTRY = {
-      'C':  { name: 'Carbon',     vdw: 1.70, colorDark: '#0D9488', colorLight: '#0D9488', rgba: 'rgba(13, 148, 136, 0.55)' },
-      'N':  { name: 'Nitrogen',   vdw: 1.55, colorDark: '#4F46E5', colorLight: '#4F46E5', rgba: 'rgba(79, 70, 229, 0.55)' },
-      'O':  { name: 'Oxygen',     vdw: 1.52, colorDark: '#E11D48', colorLight: '#E11D48', rgba: 'rgba(225, 29, 72, 0.55)' },
-      'S':  { name: 'Sulfur',     vdw: 1.80, colorDark: '#D97706', colorLight: '#D97706', rgba: 'rgba(217, 119, 6, 0.55)' },
-      'P':  { name: 'Phosphorus', vdw: 1.80, colorDark: '#D97706', colorLight: '#D97706', rgba: 'rgba(217, 119, 6, 0.55)' },
-      'F':  { name: 'Fluorine',   vdw: 1.47, colorDark: '#059669', colorLight: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
-      'Cl': { name: 'Chlorine',   vdw: 1.75, colorDark: '#059669', colorLight: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
-      'Br': { name: 'Bromine',    vdw: 1.85, colorDark: '#059669', colorLight: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
-      'I':  { name: 'Iodine',     vdw: 1.98, colorDark: '#059669', colorLight: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
-      'H':  { name: 'Hydrogen',   vdw: 1.20, colorDark: '#9A9895', colorLight: '#787774', rgba: 'rgba(154, 152, 149, 0.45)' }
+      C:  { name: 'Carbon',     vdw: 1.70, color: '#0D9488', rgba: 'rgba(13, 148, 136, 0.55)' },
+      N:  { name: 'Nitrogen',   vdw: 1.55, color: '#4F46E5', rgba: 'rgba(79, 70, 229, 0.55)' },
+      O:  { name: 'Oxygen',     vdw: 1.52, color: '#E11D48', rgba: 'rgba(225, 29, 72, 0.55)' },
+      S:  { name: 'Sulfur',     vdw: 1.80, color: '#D97706', rgba: 'rgba(217, 119, 6, 0.55)' },
+      P:  { name: 'Phosphorus', vdw: 1.80, color: '#D97706', rgba: 'rgba(217, 119, 6, 0.55)' },
+      F:  { name: 'Fluorine',   vdw: 1.47, color: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
+      Cl: { name: 'Chlorine',   vdw: 1.75, color: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
+      Br: { name: 'Bromine',    vdw: 1.85, color: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
+      I:  { name: 'Iodine',     vdw: 1.98, color: '#059669', rgba: 'rgba(5, 150, 105, 0.55)' },
+      H:  { name: 'Hydrogen',   vdw: 1.20, color: '#9A9895', colorLight: '#787774', rgba: 'rgba(154, 152, 149, 0.45)' }
     };
 
+    function getAtomColor(meta, isDark) {
+      return isDark ? meta.color : (meta.colorLight || meta.color);
+    }
+
     function parseV2000(sdfStr) {
-      const empty = { atoms: [], bonds: [] };
-      if (!sdfStr || typeof sdfStr !== 'string' || !sdfStr.includes('V2000')) return empty;
+      const empty = { atoms: [], bonds: [], maxRadius: 1.0 };
+      if (!sdfStr || typeof sdfStr !== 'string') return empty;
 
       const lines = sdfStr.split(/\r?\n/);
-      const headerLimit = Math.min(lines.length, 14);
-      let countsLineIdx = -1;
-      for (let i = 0; i < headerLimit; i++) {
-        if (lines[i].includes('V2000')) {
-          countsLineIdx = i;
-          break;
-        }
-      }
+      const countsLineIdx = lines.slice(0, 14).findIndex((l) => l.includes('V2000'));
       if (countsLineIdx === -1) return empty;
 
       const countsLine = lines[countsLineIdx];
-      const numAtoms = parseInt(countsLine.substring(0, 3).trim(), 10);
-      const numBonds = parseInt(countsLine.substring(3, 6).trim(), 10);
+      const numAtoms = parseInt(countsLine.slice(0, 3), 10);
+      const numBonds = parseInt(countsLine.slice(3, 6), 10);
       if (!Number.isFinite(numAtoms) || numAtoms <= 0) return empty;
 
       const atomStart = countsLineIdx + 1;
       const atoms = [];
-      let sumX = 0, sumY = 0, sumZ = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let sumZ = 0;
       for (let a = 0; a < numAtoms; a++) {
         const line = lines[atomStart + a];
         if (!line) break;
-        // V2000 fixed-width atom block: X(0..10), Y(10..20), Z(20..30), symbol(31..34)
+        // V2000 fixed-width atom block: X(0..10), Y(10..20), Z(20..30), symbol(30..34)
         const x = parseFloat(line.slice(0, 10));
         const y = parseFloat(line.slice(10, 20));
         const z = parseFloat(line.slice(20, 30));
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
         const sym = line.slice(30, 34).trim().split(/\s+/)[0] || 'C';
 
-        sumX += x; sumY += y; sumZ += z;
+        sumX += x;
+        sumY += y;
+        sumZ += z;
         atoms.push({
           index: atoms.length + 1,
           symbol: sym,
-          x, y, z,
-          origX: x, origY: y, origZ: z,
+          x,
+          y,
+          z,
+          origX: x,
+          origY: y,
+          origZ: z,
           bonds: [],
-          meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY['C']
+          meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY.C
         });
       }
 
+      let maxRadius = 1.0;
       if (atoms.length > 0) {
         const cx = sumX / atoms.length;
         const cy = sumY / atoms.length;
         const cz = sumZ / atoms.length;
+        let maxR = 0;
         for (const a of atoms) {
           a.x -= cx;
           a.y -= cy;
           a.z -= cz;
+          const dist = Math.hypot(a.x, a.y, a.z);
+          if (dist > maxR) maxR = dist;
         }
+        maxRadius = maxR < 0.1 ? 1.0 : maxR;
       }
 
       const bonds = [];
@@ -1437,9 +1553,9 @@
       for (let b = 0; b < safeBonds; b++) {
         const line = lines[bondStart + b];
         if (!line) break;
-        const a1 = parseInt(line.substring(0, 3).trim(), 10) - 1;
-        const a2 = parseInt(line.substring(3, 6).trim(), 10) - 1;
-        const order = parseInt(line.substring(6, 9).trim(), 10) || 1;
+        const a1 = parseInt(line.slice(0, 3), 10) - 1;
+        const a2 = parseInt(line.slice(3, 6), 10) - 1;
+        const order = parseInt(line.slice(6, 9), 10) || 1;
         if (atoms[a1] && atoms[a2]) {
           const bondObj = { source: atoms[a1], target: atoms[a2], order };
           bonds.push(bondObj);
@@ -1447,7 +1563,7 @@
           atoms[a2].bonds.push(bondObj);
         }
       }
-      return { atoms, bonds };
+      return { atoms, bonds, maxRadius };
     }
 
     class Molecule3DViewer {
@@ -1460,6 +1576,8 @@
 
         this.atoms = [];
         this.bonds = [];
+        this._primitives = [];
+        this.maxRadius = 1.0;
         this.rotX = 0.35;
         this.rotY = -0.55;
         this.panX = 0;
@@ -1482,8 +1600,13 @@
         this.velY = 0;
         this.spinFrame = null;
         this.inertiaFrame = null;
+        this._renderFrame = null;
+        this._lastFontSize = 0;
 
         this.tooltip = document.getElementById('atom-tooltip');
+        this.hudAtoms = document.getElementById('hud-atoms');
+        this.hudBonds = document.getElementById('hud-bonds');
+        this.hudZoom = document.getElementById('hud-zoom');
 
         this.setupDPI();
         this.parseSDF(SDF_3D);
@@ -1520,26 +1643,25 @@
 
       fitToViewport() {
         if (this.atoms.length === 0) return;
-        let maxR = 0;
-        for (const a of this.atoms) {
-          const d = Math.hypot(a.x, a.y, a.z);
-          if (d > maxR) maxR = d;
-        }
-        if (maxR < 0.1) maxR = 1.0;
         const targetRadius = Math.min(this.width, this.height) * 0.36;
-        this.scale = (targetRadius / maxR) * this.zoom;
-        this.updateHUD();
+        this.scale = (targetRadius / this.maxRadius) * this.zoom;
+        this.updateZoomHUD();
       }
 
       parseSDF(sdfStr) {
         const parsed = parseV2000(sdfStr);
         this.atoms = parsed.atoms;
         this.bonds = parsed.bonds;
+        this.maxRadius = parsed.maxRadius;
+
+        // Pre-allocate depth-sort descriptors once per molecule to avoid per-frame GC churn.
+        this._primitives = [
+          ...this.bonds.map((bond) => ({ isAtom: false, z: 0, item: bond })),
+          ...this.atoms.map((atom) => ({ isAtom: true, z: 0, item: atom }))
+        ];
 
         const emptyEl = document.getElementById('viewer-empty-state');
-        if (emptyEl) {
-          emptyEl.hidden = this.atoms.length > 0;
-        }
+        if (emptyEl) emptyEl.hidden = this.atoms.length > 0;
         if (this.atoms.length === 0) {
           const coordMeta = document.getElementById('conformer-coord-meta');
           if (coordMeta) coordMeta.textContent = 'No Coordinate Record';
@@ -1548,36 +1670,16 @@
         this.fitToViewport();
       }
 
+      scheduleRender() {
+        if (this._renderFrame !== null) return;
+        this._renderFrame = requestAnimationFrame(() => {
+          this._renderFrame = null;
+          this.render();
+        });
+      }
+
       bindEvents() {
-        this.canvas.addEventListener('mousedown', (e) => {
-          this.isDragging = true;
-          this.dragButton = e.shiftKey ? 2 : e.button;
-          this.lastMouse = { x: e.clientX, y: e.clientY };
-          this.velX = 0;
-          this.velY = 0;
-          if (this.inertiaFrame) cancelAnimationFrame(this.inertiaFrame);
-
-          if (this.isMeasuring && e.button === 0) {
-            const atom = this.getAtomAt(e.clientX, e.clientY);
-            if (atom) this.handleMeasureClick(atom);
-          }
-        });
-
-        this.canvas.addEventListener('mousemove', (e) => {
-          if (this.isDragging) return;
-          const rect = this.canvas.getBoundingClientRect();
-          const atom = this.getAtomAt(e.clientX, e.clientY, rect);
-          if (atom !== this.hoveredAtom) {
-            this.hoveredAtom = atom;
-            this.canvas.style.cursor = atom ? 'pointer' : (this.isMeasuring ? 'crosshair' : 'grab');
-            this.updateTooltip(e, atom, rect);
-            this.render();
-          } else if (atom && this.tooltip) {
-            this.updateTooltipPosition(e, rect);
-          }
-        });
-
-        window.addEventListener('mousemove', (e) => {
+        const onDragMove = (e) => {
           if (!this.isDragging) return;
           const dx = e.clientX - this.lastMouse.x;
           const dy = e.clientY - this.lastMouse.y;
@@ -1592,32 +1694,74 @@
             this.panX += dx;
             this.panY += dy;
           }
-          this.render();
+          this.scheduleRender();
+        };
+
+        const onDragEnd = () => {
+          window.removeEventListener('mousemove', onDragMove);
+          window.removeEventListener('mouseup', onDragEnd);
+          if (!this.isDragging) return;
+          this.isDragging = false;
+          if (!this.isSpinning && (Math.abs(this.velX) > 0.001 || Math.abs(this.velY) > 0.001)) {
+            this.startInertia();
+          }
+        };
+
+        this.canvas.addEventListener('mousedown', (e) => {
+          this.isDragging = true;
+          this.dragButton = e.shiftKey ? 2 : e.button;
+          this.lastMouse = { x: e.clientX, y: e.clientY };
+          this.velX = 0;
+          this.velY = 0;
+          if (this.inertiaFrame) {
+            cancelAnimationFrame(this.inertiaFrame);
+            this.inertiaFrame = null;
+          }
+          window.addEventListener('mousemove', onDragMove);
+          window.addEventListener('mouseup', onDragEnd);
+
+          if (this.isMeasuring && e.button === 0) {
+            const { mx, my } = this.getLocalPointer(e);
+            const atom = this.getAtomAt(mx, my);
+            if (atom) this.handleMeasureClick(atom);
+          }
         });
 
-        window.addEventListener('mouseup', () => {
-          if (this.isDragging) {
-            this.isDragging = false;
-            if (!this.isSpinning && (Math.abs(this.velX) > 0.001 || Math.abs(this.velY) > 0.001)) {
-              this.startInertia();
-            }
+        this.canvas.addEventListener('mousemove', (e) => {
+          if (this.isDragging) return;
+          const { mx, my } = this.getLocalPointer(e);
+          const atom = this.getAtomAt(mx, my);
+          if (atom !== this.hoveredAtom) {
+            this.hoveredAtom = atom;
+            this.canvas.style.cursor = atom ? 'pointer' : (this.isMeasuring ? 'crosshair' : 'grab');
+            this.updateTooltip(mx, my, atom);
+            this.scheduleRender();
+          } else if (atom && this.tooltip) {
+            this.updateTooltipPosition(mx, my);
           }
         });
 
         this.canvas.addEventListener('mouseleave', () => {
-          if (this.hoveredAtom) {
-            this.hoveredAtom = null;
-            if (this.tooltip) this.tooltip.style.display = 'none';
-            this.render();
-          }
+          if (!this.hoveredAtom) return;
+          this.hoveredAtom = null;
+          if (this.tooltip) this.tooltip.style.display = 'none';
+          this.scheduleRender();
         });
 
         this.canvas.addEventListener('wheel', (e) => {
           e.preventDefault();
-          this.stepZoom(e.deltaY < 0 ? 1.08 : 0.92);
+          this.stepZoom(e.deltaY < 0 ? 1.08 : 0.92, true);
         }, { passive: false });
 
         this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+      }
+
+      getLocalPointer(e) {
+        if (Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)) {
+          return { mx: e.offsetX, my: e.offsetY };
+        }
+        const rect = this.canvas.getBoundingClientRect();
+        return { mx: e.clientX - rect.left, my: e.clientY - rect.top };
       }
 
       startInertia() {
@@ -1637,32 +1781,33 @@
         this.inertiaFrame = requestAnimationFrame(step);
       }
 
-      getAtomAt(clientX, clientY, rect = this.canvas.getBoundingClientRect()) {
-        const mx = clientX - rect.left;
-        const my = clientY - rect.top;
-
+      getAtomAt(mx, my) {
         let closest = null;
         let minD = 24;
+        let minD2 = minD * minD;
         for (const a of this.atoms) {
           if (a.screenX === undefined) continue;
-          const d = Math.hypot(a.screenX - mx, a.screenY - my);
-          if (d < minD && d <= a.screenR + 8) {
-            minD = d;
+          const dx = a.screenX - mx;
+          const dy = a.screenY - my;
+          if (Math.abs(dx) >= minD || Math.abs(dy) >= minD) continue;
+          const d2 = dx * dx + dy * dy;
+          const hitR = a.screenR + 8;
+          if (d2 < minD2 && d2 <= hitR * hitR) {
+            minD2 = d2;
+            minD = Math.sqrt(d2);
             closest = a;
           }
         }
         return closest;
       }
 
-      updateTooltip(e, atom, rect) {
+      updateTooltip(mx, my, atom) {
         if (!this.tooltip) return;
         if (!atom) {
           this.tooltip.style.display = 'none';
           return;
         }
-        const isDark = document.body.classList.contains('dark-theme');
-        const color = isDark ? atom.meta.colorDark : atom.meta.colorLight;
-
+        const color = getAtomColor(atom.meta, isDarkTheme());
         this.tooltip.innerHTML = `
           <div class="atom-tooltip-header">
             <span class="atom-tooltip-swatch" style="background: ${escapeHtml(color)};"></span>
@@ -1682,45 +1827,38 @@
           </div>
         `;
         this.tooltip.style.display = 'block';
-        this.updateTooltipPosition(e, rect);
+        this.updateTooltipPosition(mx, my);
       }
 
-      updateTooltipPosition(e, rect = this.container.getBoundingClientRect()) {
+      updateTooltipPosition(mx, my) {
         if (!this.tooltip) return;
-        const tx = Math.min(e.clientX - rect.left + 14, this.width - 205);
-        const ty = Math.min(e.clientY - rect.top + 14, this.height - 105);
-        this.tooltip.style.left = `${Math.max(10, tx)}px`;
-        this.tooltip.style.top = `${Math.max(10, ty)}px`;
+        const tx = clamp(mx + 14, 10, this.width - 205);
+        const ty = clamp(my + 14, 10, this.height - 105);
+        this.tooltip.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      }
+
+      updateZoomHUD() {
+        if (this.hudZoom) this.hudZoom.textContent = `${Math.round(this.zoom * 100)}%`;
       }
 
       updateHUD() {
-        const hudAtoms = document.getElementById('hud-atoms');
-        const hudBonds = document.getElementById('hud-bonds');
-        const hudZoom = document.getElementById('hud-zoom');
-        if (hudAtoms) hudAtoms.textContent = `${this.atoms.length} Atoms`;
-        if (hudBonds) hudBonds.textContent = `${this.bonds.length} Bonds`;
-        if (hudZoom) hudZoom.textContent = `${Math.round(this.zoom * 100)}%`;
+        if (this.hudAtoms) this.hudAtoms.textContent = `${this.atoms.length} Atoms`;
+        if (this.hudBonds) this.hudBonds.textContent = `${this.bonds.length} Bonds`;
+        this.updateZoomHUD();
       }
 
       handleMeasureClick(atom) {
         if (!this.isMeasuring || this.measureAtoms.includes(atom)) return;
         this.measureAtoms.push(atom);
-        const hint = document.getElementById('measurement-hint');
         if (this.measureAtoms.length === 1) {
-          if (hint) {
-            hint.style.display = 'inline-flex';
-            hint.textContent = `${atom.symbol}#${atom.index} → select 2nd atom`;
-          }
           this.measurementDistance = null;
+          syncMeasurementUI(true, `${atom.symbol}#${atom.index} → select 2nd atom`);
           this.render();
         } else if (this.measureAtoms.length === 2) {
           const [a1, a2] = this.measureAtoms;
           this.measurementDistance = Math.hypot(a1.x - a2.x, a1.y - a2.y, a1.z - a2.z);
+          syncMeasurementUI(true, `${a1.symbol}#${a1.index}–${a2.symbol}#${a2.index}: ${this.measurementDistance.toFixed(2)} Å`);
           this.render();
-          if (hint) {
-            hint.style.display = 'inline-flex';
-            hint.textContent = `${a1.symbol}#${a1.index}–${a2.symbol}#${a2.index}: ${this.measurementDistance.toFixed(2)} Å`;
-          }
         }
       }
 
@@ -1766,16 +1904,16 @@
       }
 
       toggleLabelMode() {
-        const modes = ['symbol', 'index', 'full', 'none'];
-        this.labelMode = modes[(modes.indexOf(this.labelMode) + 1) % modes.length];
+        this.labelMode = LABEL_MODES[(LABEL_MODES.indexOf(this.labelMode) + 1) % LABEL_MODES.length];
         this.render();
         return this.labelMode;
       }
 
-      stepZoom(factor) {
-        this.zoom = Math.max(0.25, Math.min(this.zoom * factor, 6.0));
+      stepZoom(factor, coalesce = false) {
+        this.zoom = clamp(this.zoom * factor, 0.25, 6.0);
         this.fitToViewport();
-        this.render();
+        if (coalesce) this.scheduleRender();
+        else this.render();
       }
 
       stepRotateY(deg) {
@@ -1793,10 +1931,7 @@
         this.measurementDistance = null;
         this.isMeasuring = false;
         this.canvas.style.cursor = 'grab';
-        const btn = document.getElementById('btn-measure');
-        if (btn) btn.classList.remove('active');
-        const hint = document.getElementById('measurement-hint');
-        if (hint) hint.style.display = 'none';
+        syncMeasurementUI(false);
         this.fitToViewport();
         this.render();
       }
@@ -1809,13 +1944,7 @@
         link.click();
       }
 
-      render() {
-        if (!this.ctx || this.width === 0 || this.height === 0) return;
-        const isDark = document.body.classList.contains('dark-theme');
-
-        // Transparent canvas background (DESIGN.md Section 5: Sparsity & Contrast)
-        this.ctx.clearRect(0, 0, this.width, this.height);
-
+      projectAtoms(scaleRatio, styleCfg) {
         const fov = 850;
         const cosY = Math.cos(this.rotY);
         const sinY = Math.sin(this.rotY);
@@ -1823,7 +1952,7 @@
         const sinX = Math.sin(this.rotX);
         const halfW = this.width / 2 + this.panX;
         const halfH = this.height / 2 + this.panY;
-        const scaleRatio = this.scale / 35;
+        const isLine = this.style === 'line';
 
         for (const a of this.atoms) {
           const x1 = a.x * cosY + a.z * sinY;
@@ -1832,178 +1961,170 @@
           const z2 = a.y * sinX + z1 * cosX;
 
           a.rotZ = z2;
-
           const perspective = fov / (fov + z2 * this.scale * 0.32);
           a.perspective = perspective;
           a.screenX = halfW + x1 * this.scale * perspective;
           a.screenY = halfH - y2 * this.scale * perspective;
-
-          const vdw = a.meta.vdw;
-          let r = 8;
-          if (this.style === 'ballstick') {
-            r = Math.max(4, vdw * 8.2 * scaleRatio * perspective);
-          } else if (this.style === 'stick') {
-            r = Math.max(3, vdw * 4.2 * scaleRatio * perspective);
-          } else if (this.style === 'sphere') {
-            r = Math.max(6, vdw * 17.5 * scaleRatio * perspective);
-          } else if (this.style === 'line') {
-            r = Math.max(2.5, 3.5 * perspective);
-          }
-          a.screenR = r;
+          a.screenR = isLine
+            ? Math.max(styleCfg.minR, 3.5 * perspective)
+            : Math.max(styleCfg.minR, a.meta.vdw * styleCfg.vdwMul * scaleRatio * perspective);
         }
+      }
 
-        // Translucent Molecular Surface Envelope
+      render() {
+        if (!this.ctx || this.width === 0 || this.height === 0) return;
+        const isDark = isDarkTheme();
+        const theme = getThemeColors();
+        const styleCfg = STYLE_CONFIG[this.style] || STYLE_CONFIG.ballstick;
+        const scaleRatio = this.scale / 35;
+
+        // Keep canvas transparent so it sits flush on the panel surface.
+        this.ctx.clearRect(0, 0, this.width, this.height);
+        this.projectAtoms(scaleRatio, styleCfg);
+
         if (this.showSurface && this.atoms.length > 2) {
-          this.ctx.save();
-          this.ctx.fillStyle = isDark ? 'rgba(13, 148, 136, 0.12)' : 'rgba(13, 148, 136, 0.09)';
+          this.ctx.fillStyle = theme.surfaceFill;
           for (const a of this.atoms) {
             this.ctx.beginPath();
             this.ctx.arc(a.screenX, a.screenY, a.screenR * 2.3, 0, Math.PI * 2);
             this.ctx.fill();
           }
-          this.ctx.restore();
         }
 
-        // Depth-sort bonds and atoms
-        const primitives = [];
-        for (const b of this.bonds) {
-          primitives.push({ type: 'bond', z: (b.source.rotZ + b.target.rotZ) / 2, bond: b });
+        for (const p of this._primitives) {
+          p.z = p.isAtom ? p.item.rotZ : (p.item.source.rotZ + p.item.target.rotZ) * 0.5;
         }
-        for (const a of this.atoms) {
-          primitives.push({ type: 'atom', z: a.rotZ, atom: a });
-        }
-        primitives.sort((p1, p2) => p1.z - p2.z);
+        this._primitives.sort((p1, p2) => p1.z - p2.z);
 
-        for (const p of primitives) {
-          if (p.type === 'bond') this.drawBond(p.bond);
-          else this.drawAtom(p.atom, isDark);
+        this.ctx.lineCap = 'round';
+        this.ctx.textAlign = 'center';
+        this.ctx.textBaseline = 'middle';
+        this._lastFontSize = 0;
+
+        for (const p of this._primitives) {
+          if (p.isAtom) this.drawAtom(p.item, isDark, theme);
+          else this.drawBond(p.item, scaleRatio, styleCfg);
         }
 
-        if (this.measureAtoms.length > 0) {
-          this.drawMeasurementOverlay(isDark);
+        if (this.measureAtoms.length === 2) {
+          this.drawMeasurementOverlay(theme);
         }
       }
 
-      drawBond(b) {
+      drawBond(b, scaleRatio, styleCfg) {
         const s = b.source;
         const t = b.target;
-        // Semi-transparent node colors for connection lines (DESIGN.md Section 5)
         const c1 = s.meta.rgba;
         const c2 = t.meta.rgba;
+
+        if (this.style === 'line') {
+          this.drawBondSegment(s.screenX, s.screenY, t.screenX, t.screenY, styleCfg.bondWidth, c1, c2);
+          return;
+        }
+
+        const pAvg = (s.perspective + t.perspective) * 0.5;
+        const bondWidth = Math.max(1.8, styleCfg.bondWidth * scaleRatio * pAvg);
+        const multi = BOND_ORDER_OFFSETS[b.order];
+        if (!multi) {
+          this.drawBondSegment(s.screenX, s.screenY, t.screenX, t.screenY, bondWidth, c1, c2);
+          return;
+        }
 
         const dx = t.screenX - s.screenX;
         const dy = t.screenY - s.screenY;
         const len = Math.hypot(dx, dy) || 1;
-        const pAvg = (s.perspective + t.perspective) / 2;
+        const offset = bondWidth * multi.offsetMul;
+        const nx = (-dy / len) * offset;
+        const ny = (dx / len) * offset;
+        const segWidth = bondWidth * multi.widthMul;
 
-        if (this.style === 'line') {
-          this.drawBondSegment(s.screenX, s.screenY, t.screenX, t.screenY, 1.8, c1, c2);
-          return;
-        }
-
-        const baseWidth = this.style === 'stick' ? 7.5 : (this.style === 'ballstick' ? 4.8 : 3.2);
-        const bondWidth = Math.max(1.8, baseWidth * (this.scale / 35) * pAvg);
-
-        if (b.order === 2) {
-          const offset = bondWidth * 0.72;
-          const nx = (-dy / len) * offset;
-          const ny = (dx / len) * offset;
-          this.drawBondSegment(s.screenX + nx, s.screenY + ny, t.screenX + nx, t.screenY + ny, bondWidth * 0.55, c1, c2);
-          this.drawBondSegment(s.screenX - nx, s.screenY - ny, t.screenX - nx, t.screenY - ny, bondWidth * 0.55, c1, c2);
-        } else if (b.order === 3) {
-          const offset = bondWidth * 0.92;
-          const nx = (-dy / len) * offset;
-          const ny = (dx / len) * offset;
-          this.drawBondSegment(s.screenX, s.screenY, t.screenX, t.screenY, bondWidth * 0.45, c1, c2);
-          this.drawBondSegment(s.screenX + nx, s.screenY + ny, t.screenX + nx, t.screenY + ny, bondWidth * 0.45, c1, c2);
-          this.drawBondSegment(s.screenX - nx, s.screenY - ny, t.screenX - nx, t.screenY - ny, bondWidth * 0.45, c1, c2);
-        } else {
-          this.drawBondSegment(s.screenX, s.screenY, t.screenX, t.screenY, bondWidth, c1, c2);
+        for (const sign of multi.signs) {
+          const ox = nx * sign;
+          const oy = ny * sign;
+          this.drawBondSegment(s.screenX + ox, s.screenY + oy, t.screenX + ox, t.screenY + oy, segWidth, c1, c2);
         }
       }
 
       drawBondSegment(x1, y1, x2, y2, width, color1, color2) {
-        const midX = (x1 + x2) / 2;
-        const midY = (y1 + y2) / 2;
+        this.ctx.lineWidth = width;
+        if (color1 === color2) {
+          this.ctx.beginPath();
+          this.ctx.moveTo(x1, y1);
+          this.ctx.lineTo(x2, y2);
+          this.ctx.strokeStyle = color1;
+          this.ctx.stroke();
+          return;
+        }
+
+        const midX = (x1 + x2) * 0.5;
+        const midY = (y1 + y2) * 0.5;
 
         this.ctx.beginPath();
         this.ctx.moveTo(x1, y1);
         this.ctx.lineTo(midX, midY);
         this.ctx.strokeStyle = color1;
-        this.ctx.lineWidth = width;
-        this.ctx.lineCap = 'round';
         this.ctx.stroke();
 
         this.ctx.beginPath();
         this.ctx.moveTo(midX, midY);
         this.ctx.lineTo(x2, y2);
         this.ctx.strokeStyle = color2;
-        this.ctx.lineWidth = width;
-        this.ctx.lineCap = 'round';
         this.ctx.stroke();
       }
 
-      drawAtom(a, isDark) {
+      drawAtom(a, isDark, theme) {
         const r = a.screenR;
-        const color = isDark ? a.meta.colorDark : a.meta.colorLight;
+        const isLine = this.style === 'line';
 
-        this.ctx.save();
         this.ctx.beginPath();
-        this.ctx.arc(a.screenX, a.screenY, this.style === 'line' ? 3.5 : r, 0, Math.PI * 2);
-        this.ctx.fillStyle = color;
+        this.ctx.arc(a.screenX, a.screenY, isLine ? 3.5 : r, 0, Math.PI * 2);
+        this.ctx.fillStyle = getAtomColor(a.meta, isDark);
         this.ctx.fill();
 
-        if (this.style !== 'line') {
-          // Subtle inner highlight for 3D depth without gradients over backgrounds
+        if (!isLine) {
+          this.ctx.strokeStyle = theme.atomStroke;
+          this.ctx.lineWidth = 1.2;
+          this.ctx.stroke();
+
+          // Subtle inner highlight for 3D depth without gradients over backgrounds.
           this.ctx.beginPath();
           this.ctx.arc(a.screenX - r * 0.26, a.screenY - r * 0.26, Math.max(1.2, r * 0.24), 0, Math.PI * 2);
           this.ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
           this.ctx.fill();
-
-          this.ctx.beginPath();
-          this.ctx.arc(a.screenX, a.screenY, r, 0, Math.PI * 2);
-          this.ctx.strokeStyle = isDark ? '#0D0E11' : '#FFFFFF';
-          this.ctx.lineWidth = 1.2;
-          this.ctx.stroke();
         }
-        this.ctx.restore();
 
         if (this.labelMode !== 'none') {
           this.drawAtomLabel(a);
         }
 
-        if (this.measureAtoms.includes(a) || this.hoveredAtom === a) {
-          this.ctx.save();
+        const isMeasured = this.measureAtoms.includes(a);
+        if (isMeasured || this.hoveredAtom === a) {
           this.ctx.beginPath();
           this.ctx.arc(a.screenX, a.screenY, r + 4.5, 0, Math.PI * 2);
-          this.ctx.strokeStyle = this.measureAtoms.includes(a) ? '#D97706' : '#0D9488';
+          this.ctx.strokeStyle = isMeasured ? '#D97706' : '#0D9488';
           this.ctx.lineWidth = 2;
           this.ctx.stroke();
-          this.ctx.restore();
         }
       }
 
       drawAtomLabel(a) {
-        let text = '';
-        if (this.labelMode === 'symbol') text = a.symbol;
-        else if (this.labelMode === 'index') text = `${a.index}`;
-        else if (this.labelMode === 'full') text = `${a.symbol}${a.index}`;
-        if (!text) return;
-
         if (this.style === 'ballstick' && a.screenR < 8.5 && a.symbol === 'C' && this.labelMode === 'symbol') {
           return;
         }
+        const text = this.labelMode === 'symbol'
+          ? a.symbol
+          : (this.labelMode === 'index' ? `${a.index}` : `${a.symbol}${a.index}`);
 
-        const fontSize = Math.max(9, Math.min(Math.round(a.screenR * 0.8), 12));
-        this.ctx.font = `600 ${fontSize}px 'IBM Plex Mono', monospace`;
-        this.ctx.textAlign = 'center';
-        this.ctx.textBaseline = 'middle';
+        const fontSize = clamp(Math.round(a.screenR * 0.8), 9, 12);
+        if (fontSize !== this._lastFontSize) {
+          this.ctx.font = LABEL_FONTS[fontSize];
+          this._lastFontSize = fontSize;
+        }
         this.ctx.fillStyle = '#FFFFFF';
         this.ctx.fillText(text, a.screenX, a.screenY);
       }
 
-      drawMeasurementOverlay(isDark) {
-        if (this.measureAtoms.length !== 2) return;
+      drawMeasurementOverlay(theme) {
         const [a1, a2] = this.measureAtoms;
 
         this.ctx.save();
@@ -2016,94 +2137,82 @@
         this.ctx.stroke();
         this.ctx.restore();
 
-        if (this.measurementDistance !== null) {
-          const mx = (a1.screenX + a2.screenX) / 2;
-          const my = (a1.screenY + a2.screenY) / 2;
-          const label = `${this.measurementDistance.toFixed(2)} Å`;
+        const mx = (a1.screenX + a2.screenX) * 0.5;
+        const my = (a1.screenY + a2.screenY) * 0.5;
+        const label = `${this.measurementDistance.toFixed(2)} Å`;
 
-          this.ctx.font = `600 11px 'IBM Plex Mono', monospace`;
-          const pad = 6;
-          const textWidth = this.ctx.measureText(label).width;
+        this.ctx.font = LABEL_FONTS[11];
+        this._lastFontSize = 11;
+        const pad = 6;
+        const textWidth = this.ctx.measureText(label).width;
 
-          this.ctx.fillStyle = isDark ? '#16171D' : '#FFFFFF';
-          this.ctx.strokeStyle = '#D97706';
-          this.ctx.lineWidth = 1;
-          this.ctx.beginPath();
-          this.ctx.roundRect(mx - textWidth / 2 - pad, my - 10, textWidth + pad * 2, 20, 4);
-          this.ctx.fill();
-          this.ctx.stroke();
+        this.ctx.fillStyle = theme.badgeBg;
+        this.ctx.strokeStyle = '#D97706';
+        this.ctx.lineWidth = 1;
+        this.ctx.beginPath();
+        this.ctx.roundRect(mx - textWidth / 2 - pad, my - 10, textWidth + pad * 2, 20, 4);
+        this.ctx.fill();
+        this.ctx.stroke();
 
-          this.ctx.fillStyle = '#D97706';
-          this.ctx.textAlign = 'center';
-          this.ctx.textBaseline = 'middle';
-          this.ctx.fillText(label, mx, my);
-        }
+        this.ctx.fillStyle = '#D97706';
+        this.ctx.fillText(label, mx, my);
       }
     }
 
+    // Backwards-compatible global alias verified by dashboard contract tests.
     class Static3DStructureViewer extends Molecule3DViewer {}
 
     // ==========================================
     // 6. ORAL DRUG-LIKENESS RADAR CHART
     // ==========================================
-    function renderRadarChart(p) {
+    function renderRadarChart(props) {
       const svg = document.getElementById('radar-svg');
-      if (!svg || !p) return;
+      if (!svg || !props) return;
 
-      const isDark = document.body.classList.contains('dark-theme');
-      const cx = 165, cy = 155, r = 104;
-      const axes = [
-        { label: 'MW (500)', max: 600, limit: 500, val: p.molecular_weight || 0 },
-        { label: 'XLogP (5)', max: 8, limit: 5, val: p.xlogp !== null && p.xlogp !== undefined ? Math.max(0, p.xlogp) : 0 },
-        { label: 'HBD (5)', max: 8, limit: 5, val: p.h_bond_donors || 0 },
-        { label: 'HBA (10)', max: 15, limit: 10, val: p.h_bond_acceptors || 0 },
-        { label: 'TPSA (140)', max: 200, limit: 140, val: p.tpsa || 0 },
-        { label: 'RotB (10)', max: 15, limit: 10, val: p.rotatable_bonds || 0 }
-      ];
+      const theme = getThemeColors();
+      const cx = 165;
+      const cy = 155;
+      const r = 104;
+      const n = DRUG_LIKENESS_DESCRIPTORS.length;
 
-      const n = axes.length;
-      // Faint chart gridlines strictly matching DESIGN.md Section 5 (#E7E5E4 light, #292A30 dark)
-      const gridColor = isDark ? '#292A30' : '#E7E5E4';
-      const labelColor = isDark ? '#9A9895' : '#787774';
-
-      let gridSvg = '';
+      const gridParts = [];
       const boundaryPoints = [];
       const compoundPoints = [];
-      let vertexDots = '';
+      const vertexDots = [];
 
       for (let step = 1; step <= 4; step++) {
         const radius = (r / 4) * step;
-        gridSvg += `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${gridColor}" stroke-width="1" />`;
+        gridParts.push(`<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${theme.grid}" stroke-width="1" />`);
       }
 
-      axes.forEach((axis, i) => {
+      DRUG_LIKENESS_DESCRIPTORS.forEach((axis, i) => {
+        const raw = props[axis.key];
+        const val = axis.clampZero ? (raw != null ? Math.max(0, Number(raw)) : 0) : (Number(raw) || 0);
         const angle = (Math.PI * 2 / n) * i - Math.PI / 2;
-        const x2 = cx + r * Math.cos(angle);
-        const y2 = cy + r * Math.sin(angle);
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
 
-        gridSvg += `<line x1="${cx}" y1="${cy}" x2="${x2}" y2="${y2}" stroke="${gridColor}" stroke-width="1" />`;
+        gridParts.push(`<line x1="${cx}" y1="${cy}" x2="${cx + r * cos}" y2="${cy + r * sin}" stroke="${theme.grid}" stroke-width="1" />`);
+        gridParts.push(`<text x="${cx + (r + 22) * cos}" y="${cy + (r + 22) * sin + 4}" fill="${theme.label}" font-size="10" text-anchor="middle" font-family="'IBM Plex Mono', monospace">${axis.radarLabel}</text>`);
 
-        const lx = cx + (r + 22) * Math.cos(angle);
-        const ly = cy + (r + 22) * Math.sin(angle);
-        gridSvg += `<text x="${lx}" y="${ly + 4}" fill="${labelColor}" font-size="10" text-anchor="middle" font-family="'IBM Plex Mono', monospace">${axis.label}</text>`;
+        const boundFrac = clamp(axis.limit / axis.radarMax, 0.06, 1.0);
+        boundaryPoints.push(`${cx + r * boundFrac * cos},${cy + r * boundFrac * sin}`);
 
-        const boundFrac = Math.min(Math.max(axis.limit / axis.max, 0.06), 1.0);
-        boundaryPoints.push(`${cx + r * boundFrac * Math.cos(angle)},${cy + r * boundFrac * Math.sin(angle)}`);
-
-        const compFrac = Math.min(Math.max(axis.val / axis.max, 0.06), 1.12);
-        const vx = cx + r * compFrac * Math.cos(angle);
-        const vy = cy + r * compFrac * Math.sin(angle);
+        const compFrac = clamp(val / axis.radarMax, 0.06, 1.12);
+        const vx = cx + r * compFrac * cos;
+        const vy = cy + r * compFrac * sin;
         compoundPoints.push(`${vx},${vy}`);
 
-        const isViolation = axis.val > axis.limit;
-        const dotColor = isViolation ? '#E11D48' : '#0D9488';
-        vertexDots += `<circle cx="${vx}" cy="${vy}" r="4" fill="${dotColor}" stroke="${isDark ? '#16171D' : '#FFFFFF'}" stroke-width="1.5" />`;
+        const dotColor = val > axis.limit ? '#E11D48' : '#0D9488';
+        vertexDots.push(`<circle cx="${vx}" cy="${vy}" r="4" fill="${dotColor}" stroke="${theme.badgeBg}" stroke-width="1.5" />`);
       });
 
-      const boundaryPoly = `<polygon points="${boundaryPoints.join(' ')}" fill="rgba(217, 119, 6, 0.07)" stroke="#D97706" stroke-width="1.5" stroke-dasharray="4,4" />`;
-      const compoundPoly = `<polygon points="${compoundPoints.join(' ')}" fill="rgba(13, 148, 136, 0.24)" stroke="#0D9488" stroke-width="2" />`;
-
-      svg.innerHTML = gridSvg + boundaryPoly + compoundPoly + vertexDots;
+      svg.innerHTML = [
+        ...gridParts,
+        `<polygon points="${boundaryPoints.join(' ')}" fill="rgba(217, 119, 6, 0.07)" stroke="#D97706" stroke-width="1.5" stroke-dasharray="4,4" />`,
+        `<polygon points="${compoundPoints.join(' ')}" fill="rgba(13, 148, 136, 0.24)" stroke="#0D9488" stroke-width="2" />`,
+        ...vertexDots
+      ].join('');
     }
 
     window.addEventListener('DOMContentLoaded', init);

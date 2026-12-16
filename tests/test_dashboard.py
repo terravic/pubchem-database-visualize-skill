@@ -5,6 +5,7 @@ single-pass placeholder substitution, sandboxed localStorage/clipboard handling,
 fixed-width V2000 SDF parsing, and empty-state rendering without fabricated atoms.
 """
 
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -14,6 +15,77 @@ import subprocess
 import pytest
 
 from run_pipeline import generate_dashboard_html
+
+
+class _DashboardHTMLInspector(HTMLParser):
+    """Stdlib HTML parser extracting <style>, <script>, and #themeSelector buttons."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.styles: list[str] = []
+        self.scripts: list[str] = []
+        self.theme_buttons: list[dict] = []
+        self._capture_tag: str | None = None
+        self._capture_buf: list[str] = []
+        self._in_theme_selector = False
+        self._theme_selector_depth = 0
+        self._cur_btn: dict | None = None
+        self._svg_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        if tag in ("style", "script"):
+            self._capture_tag = tag
+            self._capture_buf = []
+            return
+        if tag == "div" and attr_map.get("id") == "themeSelector":
+            self._in_theme_selector = True
+            self._theme_selector_depth = 1
+            return
+        if self._in_theme_selector:
+            if tag == "div":
+                self._theme_selector_depth += 1
+            elif tag == "button":
+                self._cur_btn = {"attrs": attr_map, "has_svg": False, "visible_text": []}
+            elif self._cur_btn is not None and tag == "svg":
+                self._cur_btn["has_svg"] = True
+                self._svg_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == self._capture_tag:
+            text = "".join(self._capture_buf)
+            if tag == "style":
+                self.styles.append(text)
+            else:
+                self.scripts.append(text)
+            self._capture_tag = None
+            self._capture_buf = []
+            return
+        if not self._in_theme_selector:
+            return
+        if tag == "div":
+            self._theme_selector_depth -= 1
+            if self._theme_selector_depth == 0:
+                self._in_theme_selector = False
+        elif tag == "svg" and self._svg_depth > 0:
+            self._svg_depth -= 1
+        elif tag == "button" and self._cur_btn is not None:
+            self._cur_btn["visible_text"] = "".join(self._cur_btn["visible_text"]).strip()
+            self.theme_buttons.append(self._cur_btn)
+            self._cur_btn = None
+
+    def handle_data(self, data: str) -> None:
+        if self._capture_tag is not None:
+            self._capture_buf.append(data)
+        elif self._cur_btn is not None and self._svg_depth == 0:
+            self._cur_btn["visible_text"].append(data)
+
+
+def _inspect_html(html_text: str) -> _DashboardHTMLInspector:
+    inspector = _DashboardHTMLInspector()
+    inspector.feed(html_text)
+    inspector.close()
+    return inspector
 
 
 def _sample_profile() -> dict:
@@ -101,10 +173,29 @@ def test_dashboard_html_generation(tmp_path: Path):
     assert 'id="properties-list"' in content
     assert 'id="hazard-statements"' in content
 
-    # Verify Light / Dark theme toggle button and clean SVG icons
-    assert 'id="theme-toggle-btn"' in content
-    assert "sun-icon" in content
-    assert "moon-icon" in content
+    # Verify icon-only 3-way Light / Dark / System theme selector (zero visible text)
+    assert 'id="theme-toggle-btn"' not in content
+    assert 'onclick="toggleTheme()' not in content
+    assert 'id="themeSelector"' in content
+    assert 'role="group"' in content
+    assert 'id="themeBtnLight"' in content
+    assert 'id="themeBtnDark"' in content
+    assert 'id="themeBtnSystem"' in content
+
+    parsed = _inspect_html(content)
+    assert len(parsed.theme_buttons) == 3
+    for btn in parsed.theme_buttons:
+        assert "onclick" not in btn["attrs"]
+        assert btn["has_svg"] is True
+        assert btn["visible_text"] == "", (
+            f"Theme button must contain zero visible text, got: {btn['visible_text']!r}"
+        )
+
+    # Verify CSS does not use bare [data-theme=...] that would match theme buttons
+    assert len(parsed.styles) == 1
+    for match in re.finditer(r"([^\s{},]+)?\[data-theme=", parsed.styles[0]):
+        prefix = match.group(1) or ""
+        assert prefix in (":root", "html"), f"Unscoped [data-theme=] selector in CSS: {match.group(0)!r}"
 
     # Verify Unified 3D Viewer Toolbar controls and Inspector
     assert 'id="btn-ballstick"' in content
@@ -143,8 +234,8 @@ def test_dashboard_script_escaping_and_single_pass_placeholder(tmp_path: Path):
     generate_dashboard_html(profile, "2244\n  -OEChem-09152621003D\n$$$$\n", out_html)
     content = out_html.read_text(encoding="utf-8")
 
-    # Only the single closing </script> tag at the end of the script block may exist
-    assert content.count("</script>") == 1
+    # Only the anti-FOUC <head> script and the main dashboard script closing tags may exist
+    assert content.count("</script>") == 2
     assert "</script><script>" not in content
     assert "\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e" in content
     assert "\\u2028" in content
@@ -187,17 +278,21 @@ def test_dashboard_js_runtime_sandbox_v2000_and_empty_state(tmp_path: Path):
     out_html = tmp_path / "runtime_test.html"
     generate_dashboard_html(profile, abutted_sdf, out_html)
     html_text = out_html.read_text(encoding="utf-8")
-    script_match = re.search(r"<script>\n(.*?)\n  </script>", html_text, re.DOTALL)
-    assert script_match is not None
+    parsed = _inspect_html(html_text)
+    assert len(parsed.scripts) == 2
+    fouc_code, main_code = parsed.scripts
 
     node_harness = """
+const assert = require('assert').strict;
 const vm = require('vm');
 const fs = require('fs');
-const code = fs.readFileSync(process.argv[2], 'utf8');
+const foucCode = fs.readFileSync(process.argv[2], 'utf8');
+const mainCode = fs.readFileSync(process.argv[3], 'utf8');
 
-function makeEl(id) {
+function makeEl(id, extra = {}) {
   const listeners = {};
-  return {
+  const attrs = {};
+  return Object.assign({
     id,
     textContent: '',
     innerHTML: '',
@@ -213,8 +308,14 @@ function makeEl(id) {
       add(c) { this._set.add(c); },
       remove(c) { this._set.delete(c); },
       contains(c) { return this._set.has(c); },
-      toggle(c, f) { f === undefined ? (this._set.has(c) ? this._set.delete(c) : this._set.add(c)) : (f ? this._set.add(c) : this._set.delete(c)); },
+      toggle(c, force) {
+        const shouldAdd = force === undefined ? !this._set.has(c) : Boolean(force);
+        if (shouldAdd) this._set.add(c);
+        else this._set.delete(c);
+      },
     },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
     getBoundingClientRect() { return { width: 600, height: 410, left: 0, top: 0 }; },
     getContext() {
       return {
@@ -225,12 +326,30 @@ function makeEl(id) {
       };
     },
     addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    removeEventListener() {},
+    dispatch(ev) { (listeners[ev] || []).forEach((fn) => fn({ target: this })); },
     querySelectorAll() { return []; },
-  };
+  }, extra);
 }
 
 const els = {};
+const themeButtons = [
+  makeEl('themeBtnLight', { dataset: { theme: 'light' } }),
+  makeEl('themeBtnDark', { dataset: { theme: 'dark' } }),
+  makeEl('themeBtnSystem', { dataset: { theme: 'system' } }),
+];
+themeButtons.forEach((b) => { els[b.id] = b; });
+els['themeSelector'] = makeEl('themeSelector', { querySelectorAll() { return themeButtons; } });
+
+let systemDark = true;
+const mqlListeners = [];
+const mql = {
+  get matches() { return systemDark; },
+  addEventListener(ev, fn) { if (ev === 'change') mqlListeners.push(fn); },
+};
+
 let domLoadedCb = null;
+const docEl = makeEl('html');
 const sandbox = {
   console,
   Math,
@@ -239,6 +358,7 @@ const sandbox = {
   Array,
   Object,
   Set,
+  Boolean,
   parseInt,
   parseFloat,
   setTimeout: () => 0,
@@ -248,50 +368,102 @@ const sandbox = {
     getItem() { throw new Error('SecurityError'); },
     setItem() { throw new Error('SecurityError'); },
   },
+  matchMedia(query) {
+    if (query === '(prefers-color-scheme: dark)') return mql;
+    return { matches: false, addEventListener() {} };
+  },
   navigator: {},
   document: {
+    documentElement: docEl,
     body: Object.assign(makeEl('body'), {
       appendChild() {},
       removeChild() {},
     }),
     getElementById(id) { return els[id] || (els[id] = makeEl(id)); },
-    querySelectorAll() { return []; },
-    createElement() { return Object.assign(makeEl('tmp'), { setAttribute() {}, select() {} }); },
+    querySelectorAll(sel) {
+      if (sel.includes('themeSelector')) return themeButtons;
+      return [];
+    },
+    createElement() { return Object.assign(makeEl('tmp'), { select() {} }); },
     execCommand() { return false; },
   },
   window: null,
 };
 sandbox.window = sandbox;
 sandbox.window.addEventListener = (ev, fn) => { if (ev === 'DOMContentLoaded') domLoadedCb = fn; };
+sandbox.window.removeEventListener = () => {};
 sandbox.window.devicePixelRatio = 1;
 
-vm.runInNewContext(code, sandbox);
+// Run anti-FOUC head script before DOMContentLoaded
+vm.runInNewContext(foucCode, sandbox);
+assert.equal(docEl.getAttribute('data-theme'), 'dark');
+
+vm.runInNewContext(mainCode, sandbox);
 domLoadedCb();
 
+// Default mode is system, following systemDark=true -> dark
+assert.equal(themeButtons[2].getAttribute('aria-pressed'), 'true');
+assert.equal(themeButtons[0].getAttribute('aria-pressed'), 'false');
+assert.equal(themeButtons[1].getAttribute('aria-pressed'), 'false');
+
+// Simulate OS switching to light while in system mode
+let renderCalls = 0;
+const origRender = sandbox.window.viewer3d.render.bind(sandbox.window.viewer3d);
+sandbox.window.viewer3d.render = () => { renderCalls++; origRender(); };
+systemDark = false;
+mqlListeners.forEach((fn) => fn({ matches: false }));
+assert.equal(docEl.getAttribute('data-theme'), 'light');
+assert.ok(renderCalls >= 1, 'Expected 3D viewer re-render on system theme change');
+assert.ok(els['radar-svg'].innerHTML.includes('#E7E5E4'), 'Expected light radar grid color');
+
+// Click explicit Dark button -> ignores subsequent system change
+themeButtons[1].dispatch('click');
+assert.equal(docEl.getAttribute('data-theme'), 'dark');
+assert.equal(themeButtons[1].getAttribute('aria-pressed'), 'true');
+assert.equal(themeButtons[2].getAttribute('aria-pressed'), 'false');
+assert.ok(els['radar-svg'].innerHTML.includes('#292A30'), 'Expected dark radar grid color');
+
+// Click explicit Light button
+themeButtons[0].dispatch('click');
+assert.equal(docEl.getAttribute('data-theme'), 'light');
+assert.equal(themeButtons[0].getAttribute('aria-pressed'), 'true');
+
+// System change while in explicit Light mode must NOT override Light
+systemDark = true;
+mqlListeners.forEach((fn) => fn({ matches: true }));
+assert.equal(docEl.getAttribute('data-theme'), 'light');
+
+// Click System button -> immediately adopts current OS theme (systemDark=true -> dark)
+themeButtons[2].dispatch('click');
+assert.equal(docEl.getAttribute('data-theme'), 'dark');
+assert.equal(themeButtons[2].getAttribute('aria-pressed'), 'true');
+
 const v = sandbox.window.viewer3d;
-if (v.atoms.length !== 2) throw new Error('Expected 2 atoms, got ' + v.atoms.length);
-if (Math.abs(v.atoms[0].origX - (-100.1234)) > 1e-4) throw new Error('Bad X: ' + v.atoms[0].origX);
-if (Math.abs(v.atoms[0].origY - (-100.5678)) > 1e-4) throw new Error('Bad Y: ' + v.atoms[0].origY);
-if (Math.abs(v.atoms[0].origZ - 0.1234) > 1e-4) throw new Error('Bad Z: ' + v.atoms[0].origZ);
-if (v.atoms[0].symbol !== 'C') throw new Error('Bad sym: ' + v.atoms[0].symbol);
-if (els['hazard-statements'].innerHTML.includes('<script>')) throw new Error('Unescaped hazard HTML');
-if (els['properties-list'].innerHTML.includes('<img')) throw new Error('Unescaped SMILES HTML');
+assert.equal(v.atoms.length, 2);
+assert.ok(Math.abs(v.atoms[0].origX - (-100.1234)) <= 1e-4, 'Bad X: ' + v.atoms[0].origX);
+assert.ok(Math.abs(v.atoms[0].origY - (-100.5678)) <= 1e-4, 'Bad Y: ' + v.atoms[0].origY);
+assert.ok(Math.abs(v.atoms[0].origZ - 0.1234) <= 1e-4, 'Bad Z: ' + v.atoms[0].origZ);
+assert.equal(v.atoms[0].symbol, 'C');
+assert.ok(!els['hazard-statements'].innerHTML.includes('<script>'), 'Unescaped hazard HTML');
+assert.ok(!els['properties-list'].innerHTML.includes('<img'), 'Unescaped SMILES HTML');
 
 // Verify null SDF does NOT fabricate fake atoms and unhides empty state
 v.parseSDF(null);
-if (v.atoms.length !== 0) throw new Error('Fabricated atoms for null SDF: ' + v.atoms.length);
-if (els['viewer-empty-state'].hidden !== false) throw new Error('Empty state should be visible');
+assert.equal(v.atoms.length, 0);
+assert.equal(els['viewer-empty-state'].hidden, false);
 
 // Verify copyText does not throw when navigator.clipboard is missing
 sandbox.copyText(makeEl('btn'), 'C/C=C\\\\C');
 """
+    fouc_file = tmp_path / "fouc.js"
+    fouc_file.write_text(fouc_code, encoding="utf-8")
     script_file = tmp_path / "extracted.js"
-    script_file.write_text(script_match.group(1), encoding="utf-8")
+    script_file.write_text(main_code, encoding="utf-8")
     harness_file = tmp_path / "harness.js"
     harness_file.write_text(node_harness, encoding="utf-8")
 
     proc = subprocess.run(
-        ["node", str(harness_file), str(script_file)],
+        ["node", str(harness_file), str(fouc_file), str(script_file)],
         capture_output=True,
         text=True,
         check=False,

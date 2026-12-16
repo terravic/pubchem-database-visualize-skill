@@ -17,14 +17,17 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import copy
 import csv
+from functools import lru_cache
 import io
+from itertools import islice
 import json
 import logging
 from pathlib import Path
 import re
+import stat
 import sys
 import threading
 import time
@@ -75,6 +78,7 @@ _MOCK_LOWER_FIELDS = ("iupac_name", "inchi_key")
 _GHS_HAZARD_RE = re.compile(r"^(H\d{3}[A-Za-z]?)(?:\s*\([^)]*\))?:\s*(.*)$")
 _GHS_PRECAUTION_RE = re.compile(r"P\d{3}(?:\+P\d{3})*")
 _GHS_PICTOGRAM_CODE_RE = re.compile(r"(GHS\d{2})")
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 _MAX_GHS_STATEMENTS = 10
 
 _PATH_INDICATION_KEYWORDS = ("indication", "therapeutic uses")
@@ -156,23 +160,31 @@ def _parse_json_dict(resp: requests.Response) -> Dict[str, Any]:
 def _iter_pug_view_info(
     node: Any, heading_path: Tuple[str, ...] = ()
 ) -> Iterator[Tuple[Tuple[str, ...], Dict[str, Any], List[Any]]]:
-    if isinstance(node, dict):
-        toc = node.get("TOCHeading")
-        cur_path = heading_path + (toc.lower(),) if isinstance(toc, str) and toc else heading_path
-        infos = node.get("Information")
-        if isinstance(infos, list):
-            for info in infos:
-                if not isinstance(info, dict):
-                    continue
-                val = info.get("Value")
-                swm_list = val.get("StringWithMarkup") if isinstance(val, dict) else None
-                yield cur_path, info, swm_list if isinstance(swm_list, list) else []
-        for key, value in node.items():
-            if key != "Information":
-                yield from _iter_pug_view_info(value, cur_path)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _iter_pug_view_info(item, heading_path)
+    stack: List[Tuple[Any, Tuple[str, ...]]] = [(node, heading_path)]
+    while stack:
+        cur, path = stack.pop()
+        if isinstance(cur, dict):
+            toc = cur.get("TOCHeading")
+            cur_path = path + (toc.lower(),) if isinstance(toc, str) and toc else path
+            infos = cur.get("Information")
+            if isinstance(infos, list):
+                for info in infos:
+                    if not isinstance(info, dict):
+                        continue
+                    val = info.get("Value")
+                    swm_list = val.get("StringWithMarkup") if isinstance(val, dict) else None
+                    yield cur_path, info, swm_list if isinstance(swm_list, list) else []
+            children = [
+                value
+                for key, value in cur.items()
+                if key != "Information" and isinstance(value, (dict, list))
+            ]
+            for child in reversed(children):
+                stack.append((child, cur_path))
+        elif isinstance(cur, list):
+            for item in reversed(cur):
+                if isinstance(item, (dict, list)):
+                    stack.append((item, path))
 
 
 def _extract_markup_strings(swm_list: List[Any]) -> List[str]:
@@ -212,13 +224,105 @@ def _parse_ghs_pictogram(markup: Any) -> Optional[str]:
     return extra
 
 
-def _matches_mock_compound(comp: Dict[str, Any], query_raw: str, query_lower: str) -> bool:
-    return (
-        str(comp.get("cid")) == query_raw
-        or any(name.lower() == query_lower for name in comp.get("names", ()))
-        or any(comp.get(field, "") == query_raw for field in _MOCK_EXACT_FIELDS)
-        or any(comp.get(field, "").lower() == query_lower for field in _MOCK_LOWER_FIELDS)
+def _resolve_signal_word(swm_list: List[Any], current_signal: str) -> str:
+    signal_word = current_signal
+    for text in _extract_markup_strings(swm_list):
+        signal = text.upper()
+        if signal == "DANGER":
+            return "DANGER"
+        if signal == "WARNING":
+            signal_word = "WARNING"
+    return signal_word
+
+
+def _append_ghs_hazards(
+    swm_list: List[Any],
+    hazard_statements: List[Dict[str, str]],
+    seen_h_codes: set[str],
+) -> None:
+    for stmt in _extract_markup_strings(swm_list):
+        parsed = _parse_ghs_hazard(stmt)
+        if not parsed or parsed[0] in seen_h_codes:
+            continue
+        code, desc = parsed
+        seen_h_codes.add(code)
+        hazard_statements.append({"code": code, "statement": desc})
+        if len(hazard_statements) >= _MAX_GHS_STATEMENTS:
+            return
+
+
+def _append_ghs_precautions(
+    swm_list: List[Any],
+    precautionary_statements: List[Dict[str, str]],
+    seen_p_codes: set[str],
+) -> None:
+    remaining = _MAX_GHS_STATEMENTS - len(precautionary_statements)
+    if remaining <= 0:
+        return
+    codes = (
+        code
+        for line in _extract_markup_strings(swm_list)
+        for code in _GHS_PRECAUTION_RE.findall(line)
     )
+    for code in codes:
+        if code in seen_p_codes:
+            continue
+        seen_p_codes.add(code)
+        precautionary_statements.append({"code": code, "statement": f"Precautionary code {code}"})
+        if len(precautionary_statements) >= _MAX_GHS_STATEMENTS:
+            return
+
+
+def _append_ghs_pictograms(
+    swm_list: List[Any],
+    pictograms: List[str],
+    seen_pictograms: set[str],
+) -> None:
+    for item in swm_list:
+        markup_list = item.get("Markup") if isinstance(item, dict) else None
+        if not isinstance(markup_list, list):
+            continue
+        for markup in markup_list:
+            label = _parse_ghs_pictogram(markup)
+            if label and label not in seen_pictograms:
+                seen_pictograms.add(label)
+                pictograms.append(label)
+
+
+@lru_cache(maxsize=2)
+def _load_mock_registry(
+    path: Path, mtime_ns: int, size: int
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    _ = (mtime_ns, size)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    compounds = raw.get("compounds", {}) if isinstance(raw, dict) else {}
+
+    exact_index: Dict[str, Dict[str, Any]] = {}
+    lower_index: Dict[str, Dict[str, Any]] = {}
+
+    for key, comp in compounds.items():
+        if isinstance(comp, dict):
+            exact_index.setdefault(key, comp)
+
+    for comp in compounds.values():
+        if not isinstance(comp, dict):
+            continue
+        cid_val = comp.get("cid")
+        if cid_val is not None:
+            exact_index.setdefault(str(cid_val), comp)
+        for field in _MOCK_EXACT_FIELDS:
+            val = comp.get(field)
+            if isinstance(val, str) and val:
+                exact_index.setdefault(val, comp)
+        for name in comp.get("names", ()):
+            if isinstance(name, str) and name:
+                lower_index.setdefault(name.lower(), comp)
+        for field in _MOCK_LOWER_FIELDS:
+            val = comp.get(field)
+            if isinstance(val, str) and val:
+                lower_index.setdefault(val.lower(), comp)
+
+    return exact_index, lower_index
 
 
 def _default_safety() -> Dict[str, Any]:
@@ -262,26 +366,33 @@ def _parse_bioassays_csv(csv_text: str, active_only: bool, max_records: int) -> 
     selected_assays: List[Dict[str, Any]] = []
     total_tested = 0
     total_active = 0
+    has_outcome_col = outcome_idx is not None
 
     for row in reader:
         if not row:
             continue
         total_tested += 1
-        outcome = cell(row, outcome_idx)
+        outcome = row[outcome_idx].strip() if has_outcome_col and outcome_idx < len(row) else ""
         is_active = outcome.lower() == "active"
         if is_active:
             total_active += 1
-        if (is_active or not active_only) and len(selected_assays) < max_records:
-            assay_name = cell(row, assay_name_idx)
-            act_val = cell(row, act_val_idx)
-            fallback_activity = outcome or "Active"
+        if len(selected_assays) >= max_records or (active_only and not is_active):
+            continue
+
+        assay_name = cell(row, assay_name_idx)
+        act_val = cell(row, act_val_idx)
+        fallback_activity = outcome or "Active"
+        if act_val:
             act_name = cell(row, act_name_idx) or fallback_activity
-            selected_assays.append({
-                "aid": _safe_int(cell(row, aid_idx), 0),
-                "name": assay_name,
-                "target": cell(row, target_idx) or assay_name,
-                "activity": f"{act_name} ({act_val} uM)" if act_val else fallback_activity,
-            })
+            activity = f"{act_name} ({act_val} uM)"
+        else:
+            activity = fallback_activity
+        selected_assays.append({
+            "aid": _safe_int(cell(row, aid_idx), 0),
+            "name": assay_name,
+            "target": cell(row, target_idx) or assay_name,
+            "activity": activity,
+        })
 
     return {
         "total_tested": total_tested,
@@ -294,10 +405,13 @@ def is_sdf_3d(sdf_text: Optional[str]) -> bool:
     """Detect whether an SDF V2000 record declares 3D coordinates in header line 2 (cols 21-22)."""
     if not sdf_text or not isinstance(sdf_text, str):
         return False
-    stream = io.StringIO(sdf_text, newline=None)
-    stream.readline()
-    second_line = stream.readline()
-    return second_line[20:22].strip().upper() == "3D"
+    first_break = _LINE_BREAK_RE.search(sdf_text)
+    if first_break is None:
+        return False
+    line2_start = first_break.end()
+    second_break = _LINE_BREAK_RE.search(sdf_text, line2_start, line2_start + 24)
+    line2_end = second_break.start() if second_break is not None else line2_start + 24
+    return sdf_text[line2_start:line2_end][20:22].strip().upper() == "3D"
 
 
 class RateLimiter:
@@ -382,15 +496,13 @@ class PubChemClient:
         retries = Retry(
             total=3,
             backoff_factor=1.0,
-            status_forcelist=[429, 500, 502, 503, 504],
+            status_forcelist=_RATE_LIMIT_STATUSES | _UPSTREAM_ERROR_STATUSES,
             allowed_methods=frozenset({"GET", "POST", "HEAD"}),
             raise_on_status=False,
         )
         adapter = HTTPAdapter(max_retries=retries)
         self.session.mount("https://", adapter)
         self.session.adapters.pop("http://", None)
-
-        self._mock_cache: Optional[Dict[str, Any]] = None
 
     def close(self) -> None:
         """Close the underlying HTTP connection pool."""
@@ -440,11 +552,11 @@ class PubChemClient:
     def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         current_url = url
         current_method = method.upper()
-        req_kwargs = dict(kwargs)
 
         self._validate_url(current_url)
         self.rate_limiter.wait()
 
+        resp: Optional[requests.Response] = None
         try:
             for _ in range(self.MAX_REDIRECTS + 1):
                 req_fn = self.session.post if current_method == "POST" else self.session.get
@@ -452,7 +564,7 @@ class PubChemClient:
                     current_url,
                     timeout=self.timeout,
                     allow_redirects=False,
-                    **req_kwargs,
+                    **kwargs,
                 )
                 if resp.status_code not in _REDIRECT_STATUSES:
                     break
@@ -463,13 +575,14 @@ class PubChemClient:
                 self._validate_url(next_url)
                 if resp.status_code == 303:
                     current_method = "GET"
-                    req_kwargs.pop("data", None)
+                    kwargs.pop("data", None)
                 current_url = next_url
-            else:
-                raise PubChemNetworkError(f"Too many redirects contacting PubChem: {url}")
+                resp = None
         except requests.RequestException as exc:
             raise PubChemNetworkError(f"Network error contacting PubChem: {exc}") from exc
 
+        if resp is None:
+            raise PubChemNetworkError(f"Too many redirects contacting PubChem: {url}")
         if resp.status_code in _RATE_LIMIT_STATUSES:
             raise PubChemRateLimitError(
                 f"PubChem rate limit or service unavailable (HTTP {resp.status_code})"
@@ -480,29 +593,19 @@ class PubChemClient:
             )
         return resp
 
-    def _load_mocks(self) -> Dict[str, Any]:
-        if self._mock_cache is None:
-            try:
-                with open(MOCK_DATA_PATH, "r", encoding="utf-8") as f:
-                    self._mock_cache = json.load(f)
-            except (FileNotFoundError, IsADirectoryError):
-                logger.warning("Mock data file not found at %s", MOCK_DATA_PATH)
-                return {"compounds": {}}
-        return self._mock_cache or {"compounds": {}}
-
-    def _get_mock_compound(self, query: str) -> Optional[Dict[str, Any]]:
-        mocks = self._load_mocks().get("compounds", {})
+    def _lookup_mock_compound(self, query: str) -> Optional[Dict[str, Any]]:
         query_raw = str(query).strip()
         if not query_raw:
             return None
-        if query_raw in mocks:
-            return copy.deepcopy(mocks[query_raw])
-
-        query_lower = query_raw.lower()
-        for comp in mocks.values():
-            if _matches_mock_compound(comp, query_raw, query_lower):
-                return copy.deepcopy(comp)
-        return None
+        try:
+            st = MOCK_DATA_PATH.stat()
+            if stat.S_ISDIR(st.st_mode):
+                raise IsADirectoryError(MOCK_DATA_PATH)
+            exact_index, lower_index = _load_mock_registry(MOCK_DATA_PATH, st.st_mtime_ns, st.st_size)
+        except (FileNotFoundError, IsADirectoryError):
+            logger.warning("Mock data file not found at %s", MOCK_DATA_PATH)
+            return None
+        return exact_index.get(query_raw) or lower_index.get(query_raw.lower())
 
     def resolve(
         self,
@@ -517,7 +620,7 @@ class PubChemClient:
         cleaned, method, url, req_kwargs = self._build_resolve_request(name, smiles, inchi)
 
         if mock:
-            comp = self._get_mock_compound(cleaned)
+            comp = self._lookup_mock_compound(cleaned)
             if comp:
                 return int(comp["cid"])
             logger.error("Compound '%s' not found in synthetic mock registry", cleaned)
@@ -552,7 +655,7 @@ class PubChemClient:
         _require_positive_cid(cid)
 
         if mock:
-            comp = self._get_mock_compound(str(cid))
+            comp = self._lookup_mock_compound(str(cid))
             if not comp:
                 return None
             return {
@@ -563,7 +666,7 @@ class PubChemClient:
                 "molecular_formula": comp.get("molecular_formula", ""),
                 "inchi": comp.get("inchi", ""),
                 "inchi_key": comp.get("inchi_key", ""),
-                "properties": comp.get("properties", {}),
+                "properties": copy.deepcopy(comp.get("properties", {})),
             }
 
         url = f"{self.PUG_REST_BASE}/compound/cid/{cid}/property/{_PROPERTY_FIELDS_PARAM}/JSON"
@@ -674,34 +777,65 @@ class PubChemClient:
             "status": "COMPLIANT" if v_count == 0 else "VIOLATION",
         }
 
+    @classmethod
+    def evaluate_drug_likeness(cls, properties: Dict[str, Any]) -> Dict[str, Any]:
+        """Evaluates both Lipinski Rule of Five and Veber bioavailability rules."""
+        return {
+            "lipinski_rule_of_five": cls.evaluate_lipinski(properties),
+            "veber_rule": cls.evaluate_veber(properties),
+        }
+
+    def _fetch_pug_view_section(
+        self,
+        cid: int,
+        heading: str,
+        mock_key: str,
+        parser: Callable[[Dict[str, Any]], Dict[str, Any]],
+        default_factory: Callable[[], Dict[str, Any]],
+        label: str,
+        mock: bool,
+    ) -> Dict[str, Any]:
+        _require_positive_cid(cid)
+
+        if mock:
+            comp = self._lookup_mock_compound(str(cid))
+            return copy.deepcopy(comp[mock_key]) if comp and mock_key in comp else default_factory()
+
+        query = urllib.parse.urlencode({"heading": heading})
+        url = f"{self.PUG_VIEW_BASE}/compound/{cid}/JSON?{query}"
+        try:
+            resp = self._request("GET", url)
+        except PubChemNetworkError as exc:
+            logger.error("Network error fetching %s for CID %d: %s", label, cid, exc)
+            if self.mock_fallback:
+                return self._fetch_pug_view_section(
+                    cid, heading, mock_key, parser, default_factory, label, mock=True
+                )
+            raise
+
+        if resp.status_code == 200:
+            return parser(_parse_json_dict(resp))
+        if resp.status_code == 404:
+            logger.info("%s not present for CID %d", heading, cid)
+        else:
+            logger.warning("PUG View %s endpoint returned status %d", heading, resp.status_code)
+        return default_factory()
+
     def get_safety(self, cid: int, mock: bool = False) -> Dict[str, Any]:
         """
         Retrieves GHS hazard safety classifications from PUG View.
         """
-        _require_positive_cid(cid)
+        return self._fetch_pug_view_section(
+            cid=cid,
+            heading="GHS Classification",
+            mock_key="safety",
+            parser=self._parse_ghs_data,
+            default_factory=_default_safety,
+            label="safety data",
+            mock=mock,
+        )
 
-        if mock:
-            comp = self._get_mock_compound(str(cid))
-            return comp["safety"] if comp and "safety" in comp else _default_safety()
-
-        url = f"{self.PUG_VIEW_BASE}/compound/{cid}/JSON?heading=GHS+Classification"
-        try:
-            resp = self._request("GET", url)
-        except PubChemNetworkError as exc:
-            logger.error("Network error fetching safety data for CID %d: %s", cid, exc)
-            if self.mock_fallback:
-                return self.get_safety(cid, mock=True)
-            raise
-
-        if resp.status_code == 200:
-            return self._parse_ghs_data(_parse_json_dict(resp))
-        if resp.status_code == 404:
-            logger.info("GHS classification not present for CID %d", cid)
-        else:
-            logger.warning("PUG View GHS endpoint returned status %d", resp.status_code)
-        return _default_safety()
-
-    def _parse_ghs_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_ghs_data(self, record: Dict[str, Any]) -> Dict[str, Any]:
         primary_signal = "NOT_CLASSIFIED"
         hazard_statements: List[Dict[str, str]] = []
         precautionary_statements: List[Dict[str, str]] = []
@@ -711,54 +845,16 @@ class PubChemClient:
         seen_p_codes: set[str] = set()
         seen_pictograms: set[str] = set()
 
-        for _, info, swm_list in _iter_pug_view_info(data):
+        for _, info, swm_list in _iter_pug_view_info(record):
             name = info.get("Name", "")
-
             if name == "Signal" and primary_signal != "DANGER":
-                for text in _extract_markup_strings(swm_list):
-                    signal = text.upper()
-                    if signal == "DANGER":
-                        primary_signal = "DANGER"
-                        break
-                    if signal == "WARNING":
-                        primary_signal = "WARNING"
-
+                primary_signal = _resolve_signal_word(swm_list, primary_signal)
             elif name == "GHS Hazard Statements" and len(hazard_statements) < _MAX_GHS_STATEMENTS:
-                for stmt in _extract_markup_strings(swm_list):
-                    parsed = _parse_ghs_hazard(stmt)
-                    if not parsed or parsed[0] in seen_h_codes:
-                        continue
-                    code, desc = parsed
-                    seen_h_codes.add(code)
-                    hazard_statements.append({"code": code, "statement": desc})
-                    if len(hazard_statements) >= _MAX_GHS_STATEMENTS:
-                        break
-
+                _append_ghs_hazards(swm_list, hazard_statements, seen_h_codes)
             elif name == "Precautionary Statement Codes" and len(precautionary_statements) < _MAX_GHS_STATEMENTS:
-                for line in _extract_markup_strings(swm_list):
-                    for code in _GHS_PRECAUTION_RE.findall(line):
-                        if code in seen_p_codes:
-                            continue
-                        seen_p_codes.add(code)
-                        precautionary_statements.append({
-                            "code": code,
-                            "statement": f"Precautionary code {code}",
-                        })
-                        if len(precautionary_statements) >= _MAX_GHS_STATEMENTS:
-                            break
-                    if len(precautionary_statements) >= _MAX_GHS_STATEMENTS:
-                        break
-
+                _append_ghs_precautions(swm_list, precautionary_statements, seen_p_codes)
             elif name == "Pictogram(s)":
-                for item in swm_list:
-                    markup_list = item.get("Markup") if isinstance(item, dict) else None
-                    if not isinstance(markup_list, list):
-                        continue
-                    for markup in markup_list:
-                        label = _parse_ghs_pictogram(markup)
-                        if label and label not in seen_pictograms:
-                            seen_pictograms.add(label)
-                            pictograms.append(label)
+                _append_ghs_pictograms(swm_list, pictograms, seen_pictograms)
 
         return {
             "signal_word": primary_signal,
@@ -771,56 +867,43 @@ class PubChemClient:
         """
         Retrieves pharmacology, clinical indications, and biological targets from PUG View.
         """
-        _require_positive_cid(cid)
+        return self._fetch_pug_view_section(
+            cid=cid,
+            heading="Pharmacology",
+            mock_key="pharmacology",
+            parser=self._parse_pharmacology_data,
+            default_factory=_default_pharmacology,
+            label="pharmacology",
+            mock=mock,
+        )
 
-        if mock:
-            comp = self._get_mock_compound(str(cid))
-            return comp["pharmacology"] if comp and "pharmacology" in comp else _default_pharmacology()
-
-        url = f"{self.PUG_VIEW_BASE}/compound/{cid}/JSON?heading=Pharmacology"
-        try:
-            resp = self._request("GET", url)
-        except PubChemNetworkError as exc:
-            logger.error("Network error fetching pharmacology for CID %d: %s", cid, exc)
-            if self.mock_fallback:
-                return self.get_pharmacology(cid, mock=True)
-            raise
-
-        if resp.status_code == 200:
-            return self._parse_pharmacology_data(_parse_json_dict(resp))
-        if resp.status_code == 404:
-            logger.info("Pharmacology section not present for CID %d", cid)
-        else:
-            logger.warning("PUG View Pharmacology endpoint returned status %d", resp.status_code)
-        return _default_pharmacology()
-
-    def _parse_pharmacology_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_pharmacology_data(self, record: Dict[str, Any]) -> Dict[str, Any]:
         indications_text = ""
         moa_text = ""
         targets: List[str] = []
         seen_targets: set[str] = set()
         last_path: Optional[Tuple[str, ...]] = None
-        path_str = ""
+        path_has_moa = False
+        path_has_indication = False
+        path_has_target = False
 
-        for heading_path, info, swm_list in _iter_pug_view_info(data):
+        for heading_path, info, swm_list in _iter_pug_view_info(record):
             if heading_path != last_path:
                 last_path = heading_path
                 path_str = " / ".join(heading_path)
-            info_name = str(info.get("Name") or "").lower()
+                path_has_moa = "mechanism of action" in path_str
+                path_has_indication = any(kw in path_str for kw in _PATH_INDICATION_KEYWORDS)
+                path_has_target = any(kw in path_str for kw in _TARGET_KEYWORDS)
 
-            matches_moa = not moa_text and (
-                "mechanism of action" in path_str or "mechanism of action" in info_name
-            )
+            info_name = str(info.get("Name") or "").lower()
+            matches_moa = not moa_text and (path_has_moa or "mechanism of action" in info_name)
             matches_indication = (
                 not matches_moa
                 and not indications_text
-                and (
-                    any(kw in path_str for kw in _PATH_INDICATION_KEYWORDS)
-                    or any(kw in info_name for kw in _NAME_INDICATION_KEYWORDS)
-                )
+                and (path_has_indication or any(kw in info_name for kw in _NAME_INDICATION_KEYWORDS))
             )
-            matches_target = len(targets) < _MAX_PHARM_TARGETS and any(
-                kw in path_str or kw in info_name for kw in _TARGET_KEYWORDS
+            matches_target = len(targets) < _MAX_PHARM_TARGETS and (
+                path_has_target or any(kw in info_name for kw in _TARGET_KEYWORDS)
             )
             if not (matches_moa or matches_indication or matches_target):
                 continue
@@ -837,11 +920,12 @@ class PubChemClient:
             if matches_target:
                 for entry in strings:
                     # Avoid capturing multi-sentence prose paragraphs as target tags.
-                    if len(entry) <= _MAX_TARGET_TAG_LEN and entry not in seen_targets:
-                        seen_targets.add(entry)
-                        targets.append(entry)
-                        if len(targets) >= _MAX_PHARM_TARGETS:
-                            break
+                    if len(entry) > _MAX_TARGET_TAG_LEN or entry in seen_targets:
+                        continue
+                    seen_targets.add(entry)
+                    targets.append(entry)
+                    if len(targets) >= _MAX_PHARM_TARGETS:
+                        break
 
             if moa_text and indications_text and len(targets) >= _MAX_PHARM_TARGETS:
                 break
@@ -860,7 +944,7 @@ class PubChemClient:
         _require_positive_cid(cid)
 
         if mock:
-            comp = self._get_mock_compound(str(cid))
+            comp = self._lookup_mock_compound(str(cid))
             sdf = comp.get("conformer_3d_sdf") if comp else None
             if not sdf:
                 return None, False
@@ -870,14 +954,13 @@ class PubChemClient:
         try:
             resp = self._request("GET", url_3d)
             if resp.status_code == 200:
-                sdf_text = resp.text
-                return (sdf_text, True) if sdf_text else (None, False)
-            if resp.status_code == 404:
-                logger.info("3D conformer not available for CID %d; attempting 2D SDF retrieval", cid)
-                resp_2d = self._request("GET", f"{self.PUG_REST_BASE}/compound/cid/{cid}/SDF")
-                if resp_2d.status_code == 200:
-                    sdf_2d = resp_2d.text
-                    return (sdf_2d, False) if sdf_2d else (None, False)
+                return (resp.text, True) if resp.text else (None, False)
+            if resp.status_code != 404:
+                return None, False
+            logger.info("3D conformer not available for CID %d; attempting 2D SDF retrieval", cid)
+            resp_2d = self._request("GET", f"{self.PUG_REST_BASE}/compound/cid/{cid}/SDF")
+            if resp_2d.status_code == 200 and resp_2d.text:
+                return resp_2d.text, False
         except PubChemNetworkError as exc:
             logger.error("Network error retrieving 3D conformer for CID %d: %s", cid, exc)
             if self.mock_fallback:
@@ -908,11 +991,12 @@ class PubChemClient:
             raise ValueError(f"max_records must be >= 1 (got {max_records})")
 
         if mock:
-            comp = self._get_mock_compound(str(cid))
+            comp = self._lookup_mock_compound(str(cid))
             if not comp or "bioassays" not in comp:
                 return _empty_bioassays()
-            bio = comp["bioassays"]
-            return {**bio, "active_assays": list(bio.get("active_assays", []))[:max_records]}
+            bio = copy.deepcopy(comp["bioassays"])
+            bio["active_assays"] = bio.get("active_assays", [])[:max_records]
+            return bio
 
         url = f"{self.PUG_REST_BASE}/compound/cid/{cid}/assaysummary/CSV"
         try:
@@ -923,10 +1007,9 @@ class PubChemClient:
                 return self.get_bioassays(cid, active_only=active_only, max_records=max_records, mock=True)
             raise
 
-        if resp.status_code != 200:
+        if resp.status_code != 200 or not resp.text:
             return _empty_bioassays()
-        csv_text = resp.text
-        return _parse_bioassays_csv(csv_text, active_only, max_records) if csv_text else _empty_bioassays()
+        return _parse_bioassays_csv(resp.text, active_only=active_only, max_records=max_records)
 
     def get_similarity_analogs(
         self,
@@ -947,21 +1030,22 @@ class PubChemClient:
             raise ValueError(f"threshold must be between 0 and 100 (got {threshold})")
         if max_records < 1:
             raise ValueError(f"max_records must be >= 1 (got {max_records})")
-
-        if mock:
-            query = str(cid) if cid is not None else (smiles or "")
-            comp = self._get_mock_compound(query)
-            return comp["analogs"][:max_records] if comp and "analogs" in comp else []
-
         if cid is None and smiles is None:
             return []
 
-        query_params = f"Threshold={threshold}&MaxRecords={max_records + 1}"
+        if mock:
+            query = str(cid) if cid is not None else smiles
+            assert query is not None
+            comp = self._lookup_mock_compound(query)
+            return copy.deepcopy(comp["analogs"][:max_records]) if comp and "analogs" in comp else []
+
+        query_params = urllib.parse.urlencode({"Threshold": threshold, "MaxRecords": max_records + 1})
         if cid is not None:
             method = "GET"
             url = f"{self.PUG_REST_BASE}/compound/fastsimilarity_2d/cid/{cid}/cids/JSON?{query_params}"
             req_kwargs: Dict[str, Any] = {}
         else:
+            assert smiles is not None
             method = "POST"
             url = f"{self.PUG_REST_BASE}/compound/fastsimilarity_2d/smiles/cids/JSON?{query_params}"
             req_kwargs = {"data": {"smiles": smiles.strip()}}
@@ -979,14 +1063,25 @@ class PubChemClient:
         if resp.status_code != 200:
             return []
 
-        filtered_cids: List[int] = []
-        for raw_cid in _extract_json_list(resp, "IdentifierList", "CID"):
-            parsed = _safe_int(raw_cid)
-            if parsed is not None and parsed >= 1 and parsed != cid:
-                filtered_cids.append(parsed)
-                if len(filtered_cids) >= max_records:
-                    break
+        valid_cids = (
+            parsed
+            for raw_cid in _extract_json_list(resp, "IdentifierList", "CID")
+            if (parsed := _safe_int(raw_cid)) is not None and parsed >= 1 and parsed != cid
+        )
+        filtered_cids = list(islice(valid_cids, max_records))
         return self._fetch_analog_properties(filtered_cids, threshold) if filtered_cids else []
+
+    @staticmethod
+    def _stub_analogs(cids: List[int], threshold_floor: float) -> List[Dict[str, Any]]:
+        return [
+            {
+                "cid": c,
+                "iupac_name": f"CID-{c}",
+                "molecular_formula": "",
+                "similarity_score": threshold_floor,
+            }
+            for c in cids
+        ]
 
     def _fetch_analog_properties(self, cids: List[int], base_threshold: int) -> List[Dict[str, Any]]:
         cid_str = ",".join(str(c) for c in cids)
@@ -997,32 +1092,23 @@ class PubChemClient:
             resp = self._request("GET", url)
         except PubChemNetworkError:
             # Degrade optional metadata enrichment to stub CID entries once analog CIDs succeeded.
-            resp = None
+            return self._stub_analogs(cids, threshold_floor)
 
-        if resp is not None and resp.status_code == 200:
-            results: List[Dict[str, Any]] = []
-            for prop in _extract_json_list(resp, "PropertyTable", "Properties"):
-                if not isinstance(prop, dict):
-                    continue
-                p_cid = _safe_int(prop.get("CID"), 0)
-                results.append({
-                    "cid": p_cid,
-                    "iupac_name": str(prop.get("IUPACName") or f"CID-{p_cid}"),
-                    "molecular_formula": str(prop.get("MolecularFormula") or ""),
-                    "similarity_score": threshold_floor,
-                })
-            if results:
-                return results
+        if resp.status_code != 200:
+            return self._stub_analogs(cids, threshold_floor)
 
-        return [
-            {
-                "cid": c,
-                "iupac_name": f"CID-{c}",
-                "molecular_formula": "",
+        results: List[Dict[str, Any]] = []
+        for prop in _extract_json_list(resp, "PropertyTable", "Properties"):
+            if not isinstance(prop, dict):
+                continue
+            p_cid = _safe_int(prop.get("CID"), 0)
+            results.append({
+                "cid": p_cid,
+                "iupac_name": str(prop.get("IUPACName") or f"CID-{p_cid}"),
+                "molecular_formula": str(prop.get("MolecularFormula") or ""),
                 "similarity_score": threshold_floor,
-            }
-            for c in cids
-        ]
+            })
+        return results or self._stub_analogs(cids, threshold_floor)
 
 
 def _write_cli_output(output_path: Optional[str], content: str, label: str) -> int:
@@ -1105,49 +1191,54 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _json_output(payload: Any) -> Tuple[str, str]:
+    return json.dumps(payload, indent=2), "result"
+
+
 def _dispatch_command(client: PubChemClient, args: argparse.Namespace) -> Tuple[Optional[str], str]:
     if args.command == "resolve":
         cid = client.resolve(name=args.name, smiles=args.smiles, inchi=args.inchi, mock=args.mock)
         if cid is None:
             logger.error("Failed to resolve identifier")
             return None, "result"
-        payload: Any = {"cid": cid, "query": args.name or args.smiles or args.inchi}
-    elif args.command == "properties":
+        return _json_output({"cid": cid, "query": args.name or args.smiles or args.inchi})
+    if args.command == "properties":
         prop_data = client.get_properties(args.cid, mock=args.mock)
         if not prop_data:
             logger.error("Failed to retrieve properties for CID %d", args.cid)
             return None, "result"
-        prop_data["drug_likeness"] = {
-            "lipinski_rule_of_five": client.evaluate_lipinski(prop_data["properties"]),
-            "veber_rule": client.evaluate_veber(prop_data["properties"]),
-        }
-        payload = prop_data
-    elif args.command == "safety":
-        payload = client.get_safety(args.cid, mock=args.mock)
-    elif args.command == "pharmacology":
-        payload = client.get_pharmacology(args.cid, mock=args.mock)
-    elif args.command == "conformer3d":
+        prop_data["drug_likeness"] = client.evaluate_drug_likeness(prop_data["properties"])
+        return _json_output(prop_data)
+    if args.command == "safety":
+        return _json_output(client.get_safety(args.cid, mock=args.mock))
+    if args.command == "pharmacology":
+        return _json_output(client.get_pharmacology(args.cid, mock=args.mock))
+    if args.command == "conformer3d":
         sdf_data = client.get_conformer_3d(args.cid, mock=args.mock)
         if not sdf_data:
             logger.error("Failed to retrieve conformer SDF for CID %d", args.cid)
             return None, "3D conformer SDF"
         return sdf_data, "3D conformer SDF"
-    elif args.command == "assays":
-        payload = client.get_bioassays(
-            args.cid,
-            active_only=args.active_only,
-            max_records=args.max_records,
-            mock=args.mock,
+    if args.command == "assays":
+        return _json_output(
+            client.get_bioassays(
+                args.cid,
+                active_only=args.active_only,
+                max_records=args.max_records,
+                mock=args.mock,
+            )
         )
-    else:
-        payload = client.get_similarity_analogs(
-            cid=args.cid,
-            smiles=args.smiles,
-            threshold=args.threshold,
-            max_records=args.max_records,
-            mock=args.mock,
+    if args.command == "similarity":
+        return _json_output(
+            client.get_similarity_analogs(
+                cid=args.cid,
+                smiles=args.smiles,
+                threshold=args.threshold,
+                max_records=args.max_records,
+                mock=args.mock,
+            )
         )
-    return json.dumps(payload, indent=2), "result"
+    raise ValueError(f"Unsupported command: {args.command}")
 
 
 def main(argv: Optional[List[str]] = None) -> int:

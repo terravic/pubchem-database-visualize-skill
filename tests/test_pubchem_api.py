@@ -242,23 +242,22 @@ def test_get_similarity_analogs_mock(mock_client: PubChemClient):
 
 
 def test_client_defaults_fail_closed_and_https_only_post_retries():
-    client = PubChemClient()
-    assert client.mock_fallback is False
-    assert "https://" in client.session.adapters
-    assert "http://" not in client.session.adapters
+    with PubChemClient() as client:
+        assert client.mock_fallback is False
+        assert "https://" in client.session.adapters
+        assert "http://" not in client.session.adapters
 
-    adapter = client.session.adapters["https://"]
-    retries = adapter.max_retries
-    assert "POST" in retries.allowed_methods
-    assert "GET" in retries.allowed_methods
-    assert 429 in retries.status_forcelist
-    assert 503 in retries.status_forcelist
+        adapter = client.session.adapters["https://"]
+        retries = adapter.max_retries
+        assert "POST" in retries.allowed_methods
+        assert "GET" in retries.allowed_methods
+        assert 429 in retries.status_forcelist
+        assert 503 in retries.status_forcelist
 
 
-def test_resolve_url_quoting_and_ez_smiles_post(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
-
+def test_resolve_url_quoting_and_ez_smiles_post(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
     get_calls = []
     post_calls = []
 
@@ -270,70 +269,68 @@ def test_resolve_url_quoting_and_ez_smiles_post(monkeypatch: pytest.MonkeyPatch)
         post_calls.append((url, kwargs))
         return _mock_response(200, {"IdentifierList": {"CID": [62695]}})
 
-    monkeypatch.setattr(client.session, "get", fake_get)
-    monkeypatch.setattr(client.session, "post", fake_post)
+    monkeypatch.setattr(live_client.session, "get", fake_get)
+    monkeypatch.setattr(live_client.session, "post", fake_post)
 
     # Path traversal slash must be percent-encoded (%2F), not left as '/'
-    assert client.resolve(name="../properties/1") == 2244
+    assert live_client.resolve(name="../properties/1") == 2244
     assert "..%2Fproperties%2F1" in get_calls[0][0]
     assert "/../" not in get_calls[0][0]
     assert get_calls[0][1]["allow_redirects"] is False
 
     # E/Z SMILES with '/' must use HTTP POST body
-    assert client.resolve(smiles="C/C=C/C") == 62695
+    assert live_client.resolve(smiles="C/C=C/C") == 62695
     assert post_calls[0][0].endswith("/compound/smiles/cids/JSON")
     assert post_calls[0][1]["data"] == {"smiles": "C/C=C/C"}
 
 
-def test_cross_host_redirect_rejected(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
+def test_cross_host_redirect_rejected(live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        client.session,
+        live_client.session,
         "get",
         lambda url, **kwargs: _mock_response(302, headers={"Location": "https://evil.example.com/pwn"}),
     )
 
     with pytest.raises(PubChemNetworkError, match="Disallowed request target"):
-        client.resolve(name="aspirin")
+        live_client.resolve(name="aspirin")
 
 
-def test_live_mode_network_and_rate_limit_fail_closed(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
+def test_live_mode_network_and_rate_limit_fail_closed(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(
-        client.session,
+        live_client.session,
         "get",
-        lambda url, **kwargs: (_ for _ in ()).throw(requests.ConnectionError("offline")),
+        MagicMock(side_effect=requests.ConnectionError("offline")),
     )
 
     # Known mock compound (aspirin / 2244) must NOT silently return mock data in live mode
     with pytest.raises(PubChemNetworkError):
-        client.resolve(name="aspirin")
+        live_client.resolve(name="aspirin")
     with pytest.raises(PubChemNetworkError):
-        client.get_properties(2244)
+        live_client.get_properties(2244)
     with pytest.raises(PubChemNetworkError):
-        client.get_safety(2244)
+        live_client.get_safety(2244)
     with pytest.raises(PubChemNetworkError):
-        client.get_pharmacology(2244)
+        live_client.get_pharmacology(2244)
     with pytest.raises(PubChemNetworkError):
-        client.get_conformer_3d(2244)
+        live_client.get_conformer_3d(2244)
     with pytest.raises(PubChemNetworkError):
-        client.get_bioassays(2244)
+        live_client.get_bioassays(2244)
     with pytest.raises(PubChemNetworkError):
-        client.get_similarity_analogs(cid=2244)
+        live_client.get_similarity_analogs(cid=2244)
 
     # HTTP 429 raises PubChemRateLimitError
-    monkeypatch.setattr(client.session, "get", lambda url, **kwargs: _mock_response(429))
+    monkeypatch.setattr(live_client.session, "get", lambda url, **kwargs: _mock_response(429))
     with pytest.raises(PubChemRateLimitError):
-        client.resolve(name="aspirin")
+        live_client.resolve(name="aspirin")
 
 
-def test_get_properties_preserves_zero_values_and_handles_malformed_json(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
+def test_get_properties_preserves_zero_values_and_handles_malformed_json(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(
-        client.session,
+        live_client.session,
         "get",
         lambda url, **kwargs: _mock_response(
             200,
@@ -363,105 +360,104 @@ def test_get_properties_preserves_zero_values_and_handles_malformed_json(monkeyp
         ),
     )
 
-    result = client.get_properties(962)
+    result = live_client.get_properties(962)
     assert result is not None
     assert result["properties"]["complexity"] == 0.0
     assert result["properties"]["exact_mass"] == 0.0
     assert result["properties"]["xlogp"] is None
 
     # Non-object JSON ([]) must not crash with AttributeError
-    monkeypatch.setattr(client.session, "get", lambda url, **kwargs: _mock_response(200, []))
-    assert client.get_properties(962) is None
+    monkeypatch.setattr(live_client.session, "get", lambda url, **kwargs: _mock_response(200, []))
+    assert live_client.get_properties(962) is None
 
 
 def test_live_pharmacology_parses_targets_and_no_silent_mock_on_404(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient(mock_fallback=True)
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
+    with PubChemClient(mock_fallback=True) as client:
+        monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
 
-    pug_view_payload = {
-        "Record": {
-            "Section": [
-                {
-                    "TOCHeading": "Pharmacology and Biochemistry",
-                    "Section": [
-                        {
-                            "TOCHeading": "Mechanism of Action",
-                            "Information": [
-                                {"Value": {"StringWithMarkup": [{"String": "Inhibits COX-1/COX-2."}]}}
-                            ],
-                        },
-                        {
-                            "TOCHeading": "FDA Approved Indications",
-                            "Information": [
-                                {"Value": {"StringWithMarkup": [{"String": "Pain and fever relief."}]}}
-                            ],
-                        },
-                        {
-                            "TOCHeading": "Biological Targets",
-                            "Information": [
-                                {
-                                    "Name": "Target Name",
-                                    "Value": {
-                                        "StringWithMarkup": [
-                                            {"String": "PTGS1"},
-                                            {"String": "PTGS2"},
-                                        ]
-                                    },
-                                }
-                            ],
-                        },
-                    ],
-                }
-            ]
+        pug_view_payload = {
+            "Record": {
+                "Section": [
+                    {
+                        "TOCHeading": "Pharmacology and Biochemistry",
+                        "Section": [
+                            {
+                                "TOCHeading": "Mechanism of Action",
+                                "Information": [
+                                    {"Value": {"StringWithMarkup": [{"String": "Inhibits COX-1/COX-2."}]}}
+                                ],
+                            },
+                            {
+                                "TOCHeading": "FDA Approved Indications",
+                                "Information": [
+                                    {"Value": {"StringWithMarkup": [{"String": "Pain and fever relief."}]}}
+                                ],
+                            },
+                            {
+                                "TOCHeading": "Biological Targets",
+                                "Information": [
+                                    {
+                                        "Name": "Target Name",
+                                        "Value": {
+                                            "StringWithMarkup": [
+                                                {"String": "PTGS1"},
+                                                {"String": "PTGS2"},
+                                            ]
+                                        },
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            }
         }
-    }
 
-    seen_urls = []
+        seen_urls = []
 
-    def fake_get(url, **kwargs):
-        seen_urls.append(url)
-        return _mock_response(200, pug_view_payload)
+        def fake_get(url, **kwargs):
+            seen_urls.append(url)
+            return _mock_response(200, pug_view_payload)
 
-    monkeypatch.setattr(client.session, "get", fake_get)
-    pharm = client.get_pharmacology(2244)
-    assert "heading=Pharmacology" in seen_urls[0]
-    assert pharm["mechanism_of_action"] == "Inhibits COX-1/COX-2."
-    assert pharm["indications"] == "Pain and fever relief."
-    assert pharm["targets"] == ["PTGS1", "PTGS2"]
+        monkeypatch.setattr(client.session, "get", fake_get)
+        pharm = client.get_pharmacology(2244)
+        assert "heading=Pharmacology" in seen_urls[0]
+        assert pharm["mechanism_of_action"] == "Inhibits COX-1/COX-2."
+        assert pharm["indications"] == "Pain and fever relief."
+        assert pharm["targets"] == ["PTGS1", "PTGS2"]
 
-    # HTTP 404 (not a network outage) must NOT silently return mock data even if mock_fallback=True
-    monkeypatch.setattr(client.session, "get", lambda url, **kwargs: _mock_response(404))
-    empty_pharm = client.get_pharmacology(2244)
-    assert empty_pharm["targets"] == []
-    assert "COX-1" not in empty_pharm["mechanism_of_action"]
+        # HTTP 404 (not a network outage) must NOT silently return mock data even if mock_fallback=True
+        monkeypatch.setattr(client.session, "get", lambda url, **kwargs: _mock_response(404))
+        empty_pharm = client.get_pharmacology(2244)
+        assert empty_pharm["targets"] == []
+        assert "COX-1" not in empty_pharm["mechanism_of_action"]
 
 
-def test_live_bioassays_active_only_and_malformed_aid(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
+def test_live_bioassays_active_only_and_malformed_aid(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
     csv_body = (
         "AID,Assay Name,Target Name,Activity Outcome,Activity Name,Activity Value [uM]\n"
         "NA,Bad AID Assay,TargetA,Active,IC50,1.5\n"
         "1002,Inactive Screen,TargetB,Inactive,,\n"
     )
-    monkeypatch.setattr(client.session, "get", lambda url, **kwargs: _mock_response(200, text=csv_body))
+    monkeypatch.setattr(live_client.session, "get", lambda url, **kwargs: _mock_response(200, text=csv_body))
 
-    active_only = client.get_bioassays(2244, active_only=True, max_records=5)
+    active_only = live_client.get_bioassays(2244, active_only=True, max_records=5)
     assert active_only["total_tested"] == 2
     assert active_only["total_active"] == 1
     assert len(active_only["active_assays"]) == 1
     assert active_only["active_assays"][0]["aid"] == 0
 
-    all_assays = client.get_bioassays(2244, active_only=False, max_records=5)
+    all_assays = live_client.get_bioassays(2244, active_only=False, max_records=5)
     assert len(all_assays["active_assays"]) == 2
     assert all_assays["active_assays"][1]["aid"] == 1002
     assert all_assays["active_assays"][1]["activity"] == "Inactive"
 
 
-def test_live_similarity_scores_never_below_threshold_or_negative(monkeypatch: pytest.MonkeyPatch):
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
-
+def test_live_similarity_scores_never_below_threshold_or_negative(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
     cids = list(range(100, 110))
     props = [{"CID": c, "IUPACName": f"mol-{c}", "MolecularFormula": "CH4"} for c in cids]
 
@@ -470,29 +466,28 @@ def test_live_similarity_scores_never_below_threshold_or_negative(monkeypatch: p
             return _mock_response(200, {"IdentifierList": {"CID": cids}})
         return _mock_response(200, {"PropertyTable": {"Properties": props}})
 
-    monkeypatch.setattr(client.session, "get", fake_get)
-    analogs = client.get_similarity_analogs(cid=2244, threshold=10, max_records=10)
+    monkeypatch.setattr(live_client.session, "get", fake_get)
+    analogs = live_client.get_similarity_analogs(cid=2244, threshold=10, max_records=10)
     assert len(analogs) == 10
     assert all(0.10 <= a["similarity_score"] <= 1.0 for a in analogs)
 
 
-def test_is_sdf_3d_and_2d_fallback_flag(monkeypatch: pytest.MonkeyPatch):
+def test_is_sdf_3d_and_2d_fallback_flag(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
     sdf_2d_tricky = "Compound 3D title\n  -OEChem-09152621002D\n\n  0  0  0     0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
     sdf_3d_valid = "2244\n  -OEChem-09152621003D\n\n  0  0  0     0  0  0  0  0  0999 V2000\nM  END\n$$$$\n"
 
     assert is_sdf_3d(sdf_2d_tricky) is False
     assert is_sdf_3d(sdf_3d_valid) is True
 
-    client = PubChemClient()
-    monkeypatch.setattr(client.rate_limiter, "wait", lambda: None)
-
     def fake_get(url, **kwargs):
         if "record_type=3d" in url:
             return _mock_response(404)
         return _mock_response(200, text=sdf_2d_tricky)
 
-    monkeypatch.setattr(client.session, "get", fake_get)
-    sdf, has_3d = client.get_conformer_3d_with_flag(2244)
+    monkeypatch.setattr(live_client.session, "get", fake_get)
+    sdf, has_3d = live_client.get_conformer_3d_with_flag(2244)
     assert sdf == sdf_2d_tricky
     assert has_3d is False
 
@@ -515,17 +510,16 @@ def test_pubchem_api_cli_validation_and_exit_codes(monkeypatch: pytest.MonkeyPat
     # Unwritable output path (directory as file) returns exit 1 cleanly
     assert pubchem_api.main(["--mock", "resolve", "--name", "aspirin", "-o", str(tmp_path)]) == 1
 
-    # Network failure in live mode returns PRD exit code 2
+    # Network failure in live mode returns exit code 2
     monkeypatch.setattr(
         PubChemClient,
         "resolve",
-        lambda self, **kwargs: (_ for _ in ()).throw(PubChemNetworkError("offline")),
+        MagicMock(side_effect=PubChemNetworkError("offline")),
     )
     assert pubchem_api.main(["resolve", "--name", "aspirin"]) == 2
 
 
-def test_parse_ghs_data_signal_precedence_brackets_and_caps():
-    client = PubChemClient()
+def test_parse_ghs_data_signal_precedence_brackets_and_caps(mock_client: PubChemClient):
     hazards = [{"String": f"H{300 + i} (99%): Hazard {i} [Category {i}]"} for i in range(12)]
     hazards.insert(0, {"String": "H299: Unclosed bracket " + "[" * 2000 + "!"})
     precautions = [{"String": " ".join(f"P{200 + i}" for i in range(12))}]
@@ -553,7 +547,7 @@ def test_parse_ghs_data_signal_precedence_brackets_and_caps():
         }
     }
 
-    parsed = client._parse_ghs_data(payload)
+    parsed = mock_client._parse_ghs_data(payload)
     assert parsed["signal_word"] == "DANGER"
     assert len(parsed["hazard_statements"]) == 10
     assert parsed["hazard_statements"][0]["code"] == "H299"

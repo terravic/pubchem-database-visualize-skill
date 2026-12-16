@@ -18,10 +18,12 @@ interactive UI dashboard generation.
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import json
 import logging
 from pathlib import Path
 import re
+import stat
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,6 +46,15 @@ _SDF_PLACEHOLDER = "/* __CONFORMER_SDF_PLACEHOLDER__ */ null"
 _PLACEHOLDER_RE = re.compile(
     f"{re.escape(_DATA_PLACEHOLDER)}|{re.escape(_SDF_PLACEHOLDER)}"
 )
+_JS_JSON_TRANS = str.maketrans({
+    "<": "\\u003c",
+    ">": "\\u003e",
+    "&": "\\u0026",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029",
+})
+_RULE_HEAVY = "=" * 80
+_RULE_LIGHT = "-" * 80
 _LICENSE_NOTICE = (
     "PubChem Data Usage and Citation Acknowledgment\n"
     "==============================================\n"
@@ -62,27 +73,36 @@ _EMPTY_V2000_TEMPLATE = (
 )
 
 
-def _write_license_exclusive() -> None:
-    with open(LICENSE_PATH, "x", encoding="utf-8") as f:
-        f.write(_LICENSE_NOTICE)
-
-
 def ensure_license_acceptance() -> None:
     """
     Verifies or initializes the PubChem citation and usage policy acknowledgment.
     Degrades gracefully on read-only checkouts where .licenses/ cannot be created.
     """
     try:
-        try:
-            _write_license_exclusive()
-        except FileNotFoundError:
-            LICENSE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            _write_license_exclusive()
+        LICENSE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(LICENSE_PATH, "x", encoding="utf-8") as f:
+            f.write(_LICENSE_NOTICE)
         logger.info("Recorded PubChem citation and usage acknowledgment at %s", LICENSE_PATH)
     except FileExistsError:
         return
     except OSError as exc:
         logger.warning("Could not write PubChem license acknowledgment at %s: %s", LICENSE_PATH, exc)
+
+
+def _stat_regular_file(path: Path) -> Tuple[int, int]:
+    st = path.stat()
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(path)
+    return st.st_mtime_ns, st.st_size
+
+
+@lru_cache(maxsize=4)
+def _load_schema_validator(path: Path, mtime_ns: int, size: int) -> Any:
+    _ = (mtime_ns, size)
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    validator_cls = jsonschema.validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    return validator_cls(schema)
 
 
 def validate_profile_schema(profile: Dict[str, Any]) -> None:
@@ -91,14 +111,14 @@ def validate_profile_schema(profile: Dict[str, Any]) -> None:
     Raises jsonschema.ValidationError if validation fails.
     """
     try:
-        with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
-            schema = json.load(f)
+        mtime_ns, size = _stat_regular_file(SCHEMA_PATH)
+        validator = _load_schema_validator(SCHEMA_PATH, mtime_ns, size)
     except (FileNotFoundError, IsADirectoryError):
         logger.warning("Schema definition not found at %s; skipping strict validation", SCHEMA_PATH)
         return
 
     try:
-        jsonschema.validate(instance=profile, schema=schema)
+        validator.validate(profile)
         logger.info("Profile data successfully validated against compound_profile_schema.json")
     except jsonschema.ValidationError as err:
         logger.error("Profile schema validation failed: %s", err.message)
@@ -107,19 +127,19 @@ def validate_profile_schema(profile: Dict[str, Any]) -> None:
 
 def _safe_js_json(obj: Any) -> str:
     """Serialize JSON safely for embedding inside an inline HTML <script> tag."""
-    return (
-        json.dumps(obj)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
-    )
+    return json.dumps(obj).translate(_JS_JSON_TRANS)
+
+
+@lru_cache(maxsize=4)
+def _load_template(path: Path, mtime_ns: int, size: int) -> str:
+    _ = (mtime_ns, size)
+    return path.read_text(encoding="utf-8")
 
 
 def _render_dashboard_html(profile: Dict[str, Any], sdf_content: Optional[str]) -> str:
     try:
-        template = TEMPLATE_PATH.read_text(encoding="utf-8")
+        mtime_ns, size = _stat_regular_file(TEMPLATE_PATH)
+        template = _load_template(TEMPLATE_PATH, mtime_ns, size)
     except (FileNotFoundError, IsADirectoryError) as exc:
         raise FileNotFoundError(f"Dashboard template not found at {TEMPLATE_PATH}") from exc
 
@@ -153,16 +173,16 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
     analogs = profile["analogs"]
 
     lines = [
-        "\n================================================================================",
+        f"\n{_RULE_HEAVY}",
         f"PUBCHEM CHEMICAL PROFILING REPORT: {ident.get('iupac_name', 'Unknown')}",
-        "================================================================================",
+        _RULE_HEAVY,
         f"PubChem CID          : {profile['cid']}",
         f"IUPAC Name           : {ident.get('iupac_name', 'N/A')}",
         f"Molecular Formula    : {ident.get('molecular_formula', 'N/A')}",
         f"Molecular Weight     : {props.get('molecular_weight', 0.0):.2f} g/mol",
         f"InChIKey             : {ident.get('inchi_key', 'N/A')}",
         f"Canonical SMILES     : {ident.get('canonical_smiles', 'N/A')}",
-        "--------------------------------------------------------------------------------",
+        _RULE_LIGHT,
         "DRUG-LIKENESS EVALUATION",
         f"Lipinski Rule of 5   : {ro5['status']} ({ro5['violations']} violations)",
     ]
@@ -176,7 +196,7 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
             f"Key Descriptors      : XLogP={props.get('xlogp')}, HBD={props.get('h_bond_donors')}, "
             f"HBA={props.get('h_bond_acceptors')}, TPSA={props.get('tpsa')} A^2, RotB={props.get('rotatable_bonds')}"
         ),
-        "--------------------------------------------------------------------------------",
+        _RULE_LIGHT,
         "GHS HAZARD & SAFETY CLASSIFICATION",
         f"Signal Word          : {safety.get('signal_word', 'NOT_CLASSIFIED')}",
     ])
@@ -189,30 +209,32 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
 
     targets_str = ", ".join(pharm.get("targets", [])) if pharm.get("targets") else "None documented"
     lines.extend([
-        "--------------------------------------------------------------------------------",
+        _RULE_LIGHT,
         "CLINICAL PHARMACOLOGY & TARGETS",
         f"Approved Indications : {pharm.get('indications', 'N/A')}",
         f"Mechanism of Action  : {pharm.get('mechanism_of_action', 'N/A')}",
         f"Biological Targets   : {targets_str}",
-        "--------------------------------------------------------------------------------",
+        _RULE_LIGHT,
         "BIOASSAYS & ANALOG CONCORDANCE",
         f"Assay Screens        : Tested={assays.get('total_tested', 0)} | Active Hits={assays.get('total_active', 0)}",
     ])
     if analogs:
-        analogs_str = ", ".join(
-            f"{a.get('iupac_name', 'CID-' + str(a.get('cid')))} ({int(a.get('similarity_score', 0) * 100)}%)"
-            for a in analogs[:3]
-        )
+        def _fmt_analog(analog: Dict[str, Any]) -> str:
+            label = analog.get("iupac_name") or f"CID-{analog.get('cid')}"
+            pct = int(analog.get("similarity_score", 0) * 100)
+            return f"{label} ({pct}%)"
+
+        analogs_str = ", ".join(_fmt_analog(a) for a in analogs[:3])
         lines.append(f"Top 2D Analogs       : {analogs_str}")
     else:
         lines.append("Top 2D Analogs       : None identified above threshold")
     lines.extend([
-        "--------------------------------------------------------------------------------",
+        _RULE_LIGHT,
         "GENERATED ARTIFACTS",
         f"1. Structured Profile: {output_dir / 'compound_profile.json'}",
         f"2. 3D Conformer SDF  : {output_dir / 'conformer3d.sdf'}",
         f"3. UI Dashboard      : {output_dir / 'dashboard.html'}",
-        "================================================================================\n",
+        f"{_RULE_HEAVY}\n",
     ])
     _safe_print("\n".join(lines))
 
@@ -245,17 +267,10 @@ def _resolve_target_cid(
     if cid is not None:
         logger.info("Using specified CID: %d", cid)
         return f"CID-{cid}", cid
-    if name is not None:
-        query = name.strip()
-        logger.info("Resolving chemical name: '%s'", query)
-        return query, client.resolve(name=query, mock=mock)
-    if smiles is not None:
-        query = smiles.strip()
-        logger.info("Resolving SMILES string: '%s'", query)
-        return query, client.resolve(smiles=query, mock=mock)
-    query = inchi.strip() if inchi is not None else ""
-    logger.info("Resolving InChI string: '%s'", query)
-    return query, client.resolve(inchi=query, mock=mock)
+    raw_query = next(val for val in (name, smiles, inchi) if val is not None)
+    query = raw_query.strip()
+    logger.info("Resolving chemical query: '%s'", query)
+    return query, client.resolve(name=name, smiles=smiles, inchi=inchi, mock=mock)
 
 
 def _resolve_output_dir(output_dir: Optional[str], name: Optional[str], resolved_cid: int) -> Path:
@@ -272,6 +287,85 @@ def _write_optional_dashboard(rendered_html: str, dest_path: Path, label: str) -
         logger.info("Updated %s at %s", label, dest_path)
     except OSError as exc:
         logger.warning("Failed to write %s at %s: %s", label, dest_path, exc)
+
+
+def _fetch_compound_profile(
+    client: PubChemClient,
+    name: Optional[str],
+    cid: Optional[int],
+    smiles: Optional[str],
+    inchi: Optional[str],
+    mock: bool,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    query_str, resolved_cid = _resolve_target_cid(client, name, cid, smiles, inchi, mock)
+    if resolved_cid is None:
+        logger.error("Unable to resolve query '%s' to a valid PubChem CID", query_str)
+        return None, None
+
+    logger.info("Successfully established canonical CID: %d", resolved_cid)
+    prop_data = client.get_properties(resolved_cid, mock=mock)
+    if not prop_data:
+        logger.error("Failed to retrieve physicochemical properties for CID %d", resolved_cid)
+        return None, None
+
+    safety_data = client.get_safety(resolved_cid, mock=mock)
+    pharm_data = client.get_pharmacology(resolved_cid, mock=mock)
+    conformer_sdf, has_3d = client.get_conformer_3d_with_flag(resolved_cid, mock=mock)
+    assay_data = client.get_bioassays(resolved_cid, active_only=True, max_records=5, mock=mock)
+    analogs = client.get_similarity_analogs(
+        cid=resolved_cid,
+        smiles=prop_data.get("canonical_smiles"),
+        threshold=85,
+        max_records=5,
+        mock=mock,
+    )
+
+    props = prop_data["properties"]
+    profile: Dict[str, Any] = {
+        "cid": resolved_cid,
+        "identifiers": {
+            "iupac_name": prop_data["iupac_name"],
+            "canonical_smiles": prop_data["canonical_smiles"],
+            "isomeric_smiles": prop_data["isomeric_smiles"],
+            "molecular_formula": prop_data["molecular_formula"],
+            "inchi": prop_data["inchi"],
+            "inchi_key": prop_data["inchi_key"],
+            "query_input": query_str,
+        },
+        "properties": props,
+        "drug_likeness": PubChemClient.evaluate_drug_likeness(props),
+        "safety": safety_data,
+        "pharmacology": pharm_data,
+        "bioassays": assay_data,
+        "analogs": analogs,
+        "has_3d_conformer": has_3d,
+    }
+    return profile, conformer_sdf
+
+
+def _write_primary_artifacts(
+    dest_dir: Path,
+    profile: Dict[str, Any],
+    conformer_sdf: Optional[str],
+    rendered_dashboard: str,
+) -> None:
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    profile_json_path = dest_dir / "compound_profile.json"
+    profile_json_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    logger.info("Saved compound profile to %s", profile_json_path)
+
+    sdf_path = dest_dir / "conformer3d.sdf"
+    if conformer_sdf:
+        sdf_path.write_text(conformer_sdf, encoding="utf-8")
+        logger.info("Saved 3D conformer SDF to %s", sdf_path)
+    else:
+        logger.warning("No 3D/2D conformer available; writing valid empty V2000 record to SDF file")
+        sdf_path.write_text(_EMPTY_V2000_TEMPLATE.format(cid=profile["cid"]), encoding="utf-8")
+
+    dashboard_path = dest_dir / "dashboard.html"
+    dashboard_path.write_text(rendered_dashboard, encoding="utf-8")
+    logger.info("Generated interactive UI dashboard at %s", dashboard_path)
 
 
 def run_pipeline(
@@ -296,38 +390,7 @@ def run_pipeline(
 
     try:
         with PubChemClient(mock_fallback=False) as client:
-            query_str, resolved_cid = _resolve_target_cid(client, name, cid, smiles, inchi, mock)
-            if resolved_cid is None:
-                logger.error("Unable to resolve query '%s' to a valid PubChem CID", query_str)
-                return 1
-
-            logger.info("Successfully established canonical CID: %d", resolved_cid)
-            logger.info("Fetching computed physicochemical properties for CID %d...", resolved_cid)
-            prop_data = client.get_properties(resolved_cid, mock=mock)
-            if not prop_data:
-                logger.error("Failed to retrieve physicochemical properties for CID %d", resolved_cid)
-                return 1
-
-            logger.info("Extracting GHS hazard safety classifications...")
-            safety_data = client.get_safety(resolved_cid, mock=mock)
-
-            logger.info("Retrieving clinical pharmacology, indications, and targets...")
-            pharm_data = client.get_pharmacology(resolved_cid, mock=mock)
-
-            logger.info("Acquiring 3D molecular conformer coordinates...")
-            conformer_sdf, has_3d = client.get_conformer_3d_with_flag(resolved_cid, mock=mock)
-
-            logger.info("Querying PubChem BioAssay activity screening data...")
-            assay_data = client.get_bioassays(resolved_cid, active_only=True, max_records=5, mock=mock)
-
-            logger.info("Searching for 2D structural analogs...")
-            analogs = client.get_similarity_analogs(
-                cid=resolved_cid,
-                smiles=prop_data.get("canonical_smiles"),
-                threshold=85,
-                max_records=5,
-                mock=mock,
-            )
+            profile, conformer_sdf = _fetch_compound_profile(client, name, cid, smiles, inchi, mock)
     except ValueError as exc:
         logger.error("Invalid argument: %s", exc)
         return 1
@@ -338,57 +401,18 @@ def run_pipeline(
         )
         return 2
 
-    logger.info("Calculating Lipinski Rule of 5 and Veber drug-likeness rules...")
-    props = prop_data["properties"]
-    profile: Dict[str, Any] = {
-        "cid": resolved_cid,
-        "identifiers": {
-            "iupac_name": prop_data["iupac_name"],
-            "canonical_smiles": prop_data["canonical_smiles"],
-            "isomeric_smiles": prop_data["isomeric_smiles"],
-            "molecular_formula": prop_data["molecular_formula"],
-            "inchi": prop_data["inchi"],
-            "inchi_key": prop_data["inchi_key"],
-            "query_input": query_str,
-        },
-        "properties": props,
-        "drug_likeness": {
-            "lipinski_rule_of_five": PubChemClient.evaluate_lipinski(props),
-            "veber_rule": PubChemClient.evaluate_veber(props),
-        },
-        "safety": safety_data,
-        "pharmacology": pharm_data,
-        "bioassays": assay_data,
-        "analogs": analogs,
-        "has_3d_conformer": has_3d,
-    }
+    if profile is None:
+        return 1
 
     try:
         validate_profile_schema(profile)
     except jsonschema.ValidationError:
         return 1
 
-    dest_dir = _resolve_output_dir(output_dir, name, resolved_cid)
+    dest_dir = _resolve_output_dir(output_dir, name, profile["cid"])
     try:
-        dest_dir.mkdir(parents=True, exist_ok=True)
         rendered_dashboard = _render_dashboard_html(profile, conformer_sdf)
-
-        profile_json_path = dest_dir / "compound_profile.json"
-        with open(profile_json_path, "w", encoding="utf-8") as f:
-            json.dump(profile, f, indent=2)
-        logger.info("Saved compound profile to %s", profile_json_path)
-
-        sdf_path = dest_dir / "conformer3d.sdf"
-        if conformer_sdf:
-            sdf_path.write_text(conformer_sdf, encoding="utf-8")
-            logger.info("Saved 3D conformer SDF to %s", sdf_path)
-        else:
-            logger.warning("No 3D/2D conformer available; writing valid empty V2000 record to SDF file")
-            sdf_path.write_text(_EMPTY_V2000_TEMPLATE.format(cid=resolved_cid), encoding="utf-8")
-
-        dashboard_path = dest_dir / "dashboard.html"
-        dashboard_path.write_text(rendered_dashboard, encoding="utf-8")
-        logger.info("Generated interactive UI dashboard at %s", dashboard_path)
+        _write_primary_artifacts(dest_dir, profile, conformer_sdf, rendered_dashboard)
     except OSError as exc:
         logger.error("Failed to write pipeline artifacts to '%s': %s", dest_dir, exc)
         return 1
@@ -397,9 +421,9 @@ def run_pipeline(
         brain_dest = Path(brain_dir.strip()).resolve() / "dashboard.html"
         _write_optional_dashboard(rendered_dashboard, brain_dest, "dashboard artifact")
 
-    # Only update root dashboard when running with default output or inside PROJECT_ROOT/output/.
+    # Only update root dashboard when artifacts live inside PROJECT_ROOT/output/.
     output_root = (PROJECT_ROOT / "output").resolve()
-    if output_dir is None or dest_dir.is_relative_to(output_root):
+    if dest_dir.is_relative_to(output_root):
         _write_optional_dashboard(rendered_dashboard, PROJECT_ROOT / "dashboard.html", "root test dashboard")
 
     print_summary_report(profile, dest_dir)

@@ -21,7 +21,6 @@ from pathlib import Path
 import pytest
 
 TEST_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = TEST_DIR.parent
 
 
 def main() -> int:
@@ -36,7 +35,6 @@ def main() -> int:
         "--tb=short",
     ]
 
-    # Pass additional CLI arguments if provided
     if len(sys.argv) > 1:
         pytest_args.extend(sys.argv[1:])
 
