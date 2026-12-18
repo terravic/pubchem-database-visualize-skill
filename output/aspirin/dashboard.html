@@ -396,6 +396,12 @@
       border-color: var(--viz-teal);
     }
 
+    .btn:focus-visible,
+    .copy-btn:focus-visible {
+      outline: 2px solid var(--viz-teal);
+      outline-offset: 1px;
+    }
+
     .btn.active {
       background-color: var(--tint-teal);
       color: var(--viz-teal);
@@ -764,7 +770,7 @@
 
         <div class="viewer-stage">
           <div id="molviewer">
-            <canvas id="canvas-3d"></canvas>
+            <canvas id="canvas-3d" role="img" aria-label="Interactive 3D molecular structure viewer"></canvas>
           </div>
           <div class="viewer-empty-state" id="viewer-empty-state" hidden>No 3D/2D coordinate record available</div>
 
@@ -779,23 +785,23 @@
 
         <div class="viewer-controls">
           <div class="toolbar-row">
-            <button class="btn active" id="btn-ballstick" onclick="setStyle('ballstick')">Ball &amp; Stick</button>
-            <button class="btn" id="btn-stick" onclick="setStyle('stick')">Stick</button>
-            <button class="btn" id="btn-sphere" onclick="setStyle('sphere')">Spacefill</button>
-            <button class="btn" id="btn-wireframe" onclick="setStyle('line')">Wireframe</button>
-            <button class="btn" id="btn-surface" onclick="toggleSurface()">Surface</button>
-            <button class="btn fixed-label-btn" id="btn-label-toggle" onclick="toggleLabels()">Labels: Symbol</button>
+            <button type="button" class="btn active" id="btn-ballstick" aria-pressed="true" onclick="setStyle('ballstick')">Ball &amp; Stick</button>
+            <button type="button" class="btn" id="btn-stick" aria-pressed="false" onclick="setStyle('stick')">Stick</button>
+            <button type="button" class="btn" id="btn-sphere" aria-pressed="false" onclick="setStyle('sphere')">Spacefill</button>
+            <button type="button" class="btn" id="btn-wireframe" aria-pressed="false" onclick="setStyle('line')">Wireframe</button>
+            <button type="button" class="btn" id="btn-surface" aria-pressed="false" onclick="toggleSurface()">Surface</button>
+            <button type="button" class="btn active fixed-label-btn" id="btn-label-toggle" aria-pressed="true" onclick="toggleLabels()">Labels: Symbol</button>
           </div>
           <div class="toolbar-row">
-            <button class="btn" id="btn-measure" onclick="toggleMeasurement()">Measure</button>
-            <button class="btn" id="btn-spin" onclick="toggleSpin()">Spin</button>
-            <button class="btn" id="btn-zoom-in" onclick="zoomView(1.15)">Zoom +</button>
-            <button class="btn" id="btn-zoom-out" onclick="zoomView(0.85)">Zoom -</button>
-            <button class="btn" id="btn-rotate-left" onclick="rotateViewY(-15)">Rotate L</button>
-            <button class="btn" id="btn-rotate-right" onclick="rotateViewY(15)">Rotate R</button>
-            <button class="btn" id="btn-center" onclick="resetView()">Reset</button>
-            <button class="btn" id="btn-export" onclick="exportSnapshot()">Export PNG</button>
-            <span id="measurement-hint" class="measure-readout">Select 2 atoms</span>
+            <button type="button" class="btn" id="btn-measure" aria-pressed="false" onclick="toggleMeasurement()">Measure</button>
+            <button type="button" class="btn" id="btn-spin" aria-pressed="false" onclick="toggleSpin()">Spin</button>
+            <button type="button" class="btn" id="btn-zoom-in" onclick="zoomView(1.15)">Zoom +</button>
+            <button type="button" class="btn" id="btn-zoom-out" onclick="zoomView(0.85)">Zoom -</button>
+            <button type="button" class="btn" id="btn-rotate-left" onclick="rotateViewY(-15)">Rotate L</button>
+            <button type="button" class="btn" id="btn-rotate-right" onclick="rotateViewY(15)">Rotate R</button>
+            <button type="button" class="btn" id="btn-center" onclick="resetView()">Reset</button>
+            <button type="button" class="btn" id="btn-export" onclick="exportSnapshot()">Export PNG</button>
+            <span id="measurement-hint" class="measure-readout" aria-live="polite">Select 2 atoms</span>
           </div>
         </div>
       </div>
@@ -817,7 +823,7 @@
           <span class="panel-meta">Normalized Boundary Ratio</span>
         </div>
         <div class="chart-stage">
-          <svg id="radar-svg" width="330" height="310" viewBox="0 0 330 310"></svg>
+          <svg id="radar-svg" width="330" height="310" viewBox="0 0 330 310" role="img" aria-label="Oral Drug-Likeness Radar Chart"></svg>
           <div class="chart-legend">
             <span class="legend-item">
               <span class="legend-swatch" style="background-color: var(--viz-teal);"></span>
@@ -1196,9 +1202,11 @@
         btn.dataset.origLabel = origText;
         btn.textContent = succeeded ? 'Copied' : 'Failed';
         btn.classList.toggle('copied', succeeded);
-        setTimeout(() => {
+        if (btn._copyTimer) clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(() => {
           btn.textContent = origText;
           btn.classList.remove('copied');
+          btn._copyTimer = null;
         }, 1600);
       };
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -1333,13 +1341,18 @@
       document.getElementById('bioassay-ratio').textContent = `Tested: ${bio.total_tested || 0} | Active: ${bio.total_active || 0}`;
       const assayTbody = document.getElementById('bioassays-tbody');
       if (bio.active_assays && bio.active_assays.length > 0) {
-        assayTbody.innerHTML = bio.active_assays.map((a) => `
-          <tr>
-            <td class="code-id">${escapeHtml(a.aid)}</td>
-            <td>${a.target ? `${escapeHtml(a.target)} — ${escapeHtml(a.name || '')}` : escapeHtml(a.name || 'BioAssay')}</td>
-            <td style="color: var(--viz-emerald);">${escapeHtml(a.activity)}</td>
-          </tr>
-        `).join('');
+        assayTbody.innerHTML = bio.active_assays.map((a) => {
+          const desc = a.target && a.name && a.target !== a.name
+            ? `${escapeHtml(a.target)} — ${escapeHtml(a.name)}`
+            : escapeHtml(a.target || a.name || 'BioAssay');
+          return `
+            <tr>
+              <td class="code-id">${escapeHtml(a.aid)}</td>
+              <td>${desc}</td>
+              <td style="color: var(--viz-emerald);">${escapeHtml(a.activity)}</td>
+            </tr>
+          `;
+        }).join('');
         return;
       }
       assayTbody.innerHTML = '<tr><td colspan="3" style="color: var(--text-secondary);">Zero active bioassay records</td></tr>';
@@ -1349,7 +1362,8 @@
       const analogTbody = document.getElementById('analogs-tbody');
       if (analogs && analogs.length > 0) {
         analogTbody.innerHTML = analogs.map((an) => {
-          const pct = clamp((an.similarity_score || 0) * 100, 0, 100);
+          const rawScore = Number(an.similarity_score);
+          const pct = Number.isFinite(rawScore) ? clamp(rawScore * 100, 0, 100) : 0;
           return `
             <tr>
               <td class="code-id">${escapeHtml(an.cid)}</td>
@@ -1381,7 +1395,7 @@
 
       const ids = DATA.identifiers || {};
       const props = DATA.properties || {};
-      const defaultRule = { status: 'COMPLIANT', violations: 0, violation_details: [] };
+      const defaultRule = { compliant: true, status: 'COMPLIANT', violations: 0, violation_details: [] };
       const ro5 = (DATA.drug_likeness && DATA.drug_likeness.lipinski_rule_of_five) || defaultRule;
       const veber = (DATA.drug_likeness && DATA.drug_likeness.veber_rule) || defaultRule;
       const safety = DATA.safety || {};
@@ -1405,7 +1419,10 @@
     function syncMeasurementUI(active, hintText = 'Select 2 atoms') {
       const btn = document.getElementById('btn-measure');
       const hint = document.getElementById('measurement-hint');
-      if (btn) btn.classList.toggle('active', active);
+      if (btn) {
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
       if (hint) {
         hint.style.display = active ? 'inline-flex' : 'none';
         if (active) hint.textContent = hintText;
@@ -1416,13 +1433,20 @@
       if (!window.viewer3d) return;
       const active = window.viewer3d[methodName]();
       const btn = document.getElementById(btnId);
-      if (btn) btn.classList.toggle('active', active);
+      if (btn) {
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
     }
 
     function setStyle(styleType) {
       for (const [style, btnId] of Object.entries(STYLE_BUTTON_IDS)) {
         const btn = document.getElementById(btnId);
-        if (btn) btn.classList.toggle('active', style === styleType);
+        if (btn) {
+          const isSelected = style === styleType;
+          btn.classList.toggle('active', isSelected);
+          btn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+        }
       }
       if (window.viewer3d) window.viewer3d.setStyle(styleType);
     }
@@ -1445,8 +1469,10 @@
       const mode = window.viewer3d.toggleLabelMode();
       const btn = document.getElementById('btn-label-toggle');
       if (btn) {
+        const isActive = mode !== 'none';
         btn.textContent = LABEL_MODE_TEXT[mode] || 'Labels';
-        btn.classList.toggle('active', mode !== 'none');
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
       }
     }
 
@@ -1482,6 +1508,21 @@
       H:  { name: 'Hydrogen',   vdw: 1.20, color: '#9A9895', colorLight: '#787774', rgba: 'rgba(154, 152, 149, 0.45)' }
     };
 
+    function getElementMeta(symbol) {
+      if (ELEMENT_REGISTRY[symbol]) return ELEMENT_REGISTRY[symbol];
+      const normalized = symbol.length > 1
+        ? symbol[0].toUpperCase() + symbol.slice(1).toLowerCase()
+        : symbol.toUpperCase();
+      if (ELEMENT_REGISTRY[normalized]) return ELEMENT_REGISTRY[normalized];
+      return {
+        name: normalized,
+        vdw: 1.75,
+        color: '#9A9895',
+        colorLight: '#787774',
+        rgba: 'rgba(154, 152, 149, 0.55)'
+      };
+    }
+
     function getAtomColor(meta, isDark) {
       return isDark ? meta.color : (meta.colorLight || meta.color);
     }
@@ -1501,6 +1542,7 @@
 
       const atomStart = countsLineIdx + 1;
       const atoms = [];
+      const atomsBySlot = new Array(numAtoms);
       let sumX = 0;
       let sumY = 0;
       let sumZ = 0;
@@ -1512,13 +1554,16 @@
         const y = parseFloat(line.slice(10, 20));
         const z = parseFloat(line.slice(20, 30));
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-        const sym = line.slice(30, 34).trim().split(/\s+/)[0] || 'C';
+        const rawSym = line.slice(30, 34).trim().split(/\s+/)[0] || 'C';
+        const sym = rawSym.length > 1
+          ? rawSym[0].toUpperCase() + rawSym.slice(1).toLowerCase()
+          : rawSym.toUpperCase();
 
         sumX += x;
         sumY += y;
         sumZ += z;
-        atoms.push({
-          index: atoms.length + 1,
+        const atomObj = {
+          index: a + 1,
           symbol: sym,
           x,
           y,
@@ -1527,8 +1572,10 @@
           origY: y,
           origZ: z,
           bonds: [],
-          meta: ELEMENT_REGISTRY[sym] || ELEMENT_REGISTRY.C
-        });
+          meta: getElementMeta(sym)
+        };
+        atoms.push(atomObj);
+        atomsBySlot[a] = atomObj;
       }
 
       let maxRadius = 1.0;
@@ -1556,11 +1603,11 @@
         const a1 = parseInt(line.slice(0, 3), 10) - 1;
         const a2 = parseInt(line.slice(3, 6), 10) - 1;
         const order = parseInt(line.slice(6, 9), 10) || 1;
-        if (atoms[a1] && atoms[a2]) {
-          const bondObj = { source: atoms[a1], target: atoms[a2], order };
+        if (a1 !== a2 && atomsBySlot[a1] && atomsBySlot[a2]) {
+          const bondObj = { source: atomsBySlot[a1], target: atomsBySlot[a2], order };
           bonds.push(bondObj);
-          atoms[a1].bonds.push(bondObj);
-          atoms[a2].bonds.push(bondObj);
+          atomsBySlot[a1].bonds.push(bondObj);
+          atomsBySlot[a2].bonds.push(bondObj);
         }
       }
       return { atoms, bonds, maxRadius };
@@ -1653,6 +1700,10 @@
         this.atoms = parsed.atoms;
         this.bonds = parsed.bonds;
         this.maxRadius = parsed.maxRadius;
+        this.hoveredAtom = null;
+        this.measureAtoms = [];
+        this.measurementDistance = null;
+        if (this.tooltip) this.tooltip.style.display = 'none';
 
         // Pre-allocate depth-sort descriptors once per molecule to avoid per-frame GC churn.
         this._primitives = [
@@ -1668,6 +1719,7 @@
         }
 
         this.fitToViewport();
+        this.updateHUD();
       }
 
       scheduleRender() {
@@ -1708,6 +1760,15 @@
         };
 
         this.canvas.addEventListener('mousedown', (e) => {
+          if (this.isMeasuring && e.button === 0 && !e.shiftKey) {
+            const { mx, my } = this.getLocalPointer(e);
+            const atom = this.getAtomAt(mx, my);
+            if (atom) {
+              this.handleMeasureClick(atom);
+              return;
+            }
+          }
+
           this.isDragging = true;
           this.dragButton = e.shiftKey ? 2 : e.button;
           this.lastMouse = { x: e.clientX, y: e.clientY };
@@ -1719,12 +1780,6 @@
           }
           window.addEventListener('mousemove', onDragMove);
           window.addEventListener('mouseup', onDragEnd);
-
-          if (this.isMeasuring && e.button === 0) {
-            const { mx, my } = this.getLocalPointer(e);
-            const atom = this.getAtomAt(mx, my);
-            if (atom) this.handleMeasureClick(atom);
-          }
         });
 
         this.canvas.addEventListener('mousemove', (e) => {
@@ -1832,8 +1887,8 @@
 
       updateTooltipPosition(mx, my) {
         if (!this.tooltip) return;
-        const tx = clamp(mx + 14, 10, this.width - 205);
-        const ty = clamp(my + 14, 10, this.height - 105);
+        const tx = clamp(mx + 14, 10, Math.max(10, this.width - 205));
+        const ty = clamp(my + 14, 10, Math.max(10, this.height - 105));
         this.tooltip.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
       }
 
@@ -1848,7 +1903,15 @@
       }
 
       handleMeasureClick(atom) {
-        if (!this.isMeasuring || this.measureAtoms.includes(atom)) return;
+        if (!this.isMeasuring) return;
+        if (this.measureAtoms.length >= 2) {
+          this.measureAtoms = [atom];
+          this.measurementDistance = null;
+          syncMeasurementUI(true, `${atom.symbol}#${atom.index} → select 2nd atom`);
+          this.render();
+          return;
+        }
+        if (this.measureAtoms.length === 1 && this.measureAtoms[0] === atom) return;
         this.measureAtoms.push(atom);
         if (this.measureAtoms.length === 1) {
           this.measurementDistance = null;
@@ -1961,7 +2024,7 @@
           const z2 = a.y * sinX + z1 * cosX;
 
           a.rotZ = z2;
-          const perspective = fov / (fov + z2 * this.scale * 0.32);
+          const perspective = fov / Math.max(120, fov + z2 * this.scale * 0.32);
           a.perspective = perspective;
           a.screenX = halfW + x1 * this.scale * perspective;
           a.screenY = halfH - y2 * this.scale * perspective;
@@ -2150,7 +2213,11 @@
         this.ctx.strokeStyle = '#D97706';
         this.ctx.lineWidth = 1;
         this.ctx.beginPath();
-        this.ctx.roundRect(mx - textWidth / 2 - pad, my - 10, textWidth + pad * 2, 20, 4);
+        if (typeof this.ctx.roundRect === 'function') {
+          this.ctx.roundRect(mx - textWidth / 2 - pad, my - 10, textWidth + pad * 2, 20, 4);
+        } else {
+          this.ctx.rect(mx - textWidth / 2 - pad, my - 10, textWidth + pad * 2, 20);
+        }
         this.ctx.fill();
         this.ctx.stroke();
 
@@ -2187,7 +2254,8 @@
 
       DRUG_LIKENESS_DESCRIPTORS.forEach((axis, i) => {
         const raw = props[axis.key];
-        const val = axis.clampZero ? (raw != null ? Math.max(0, Number(raw)) : 0) : (Number(raw) || 0);
+        const num = raw == null ? NaN : Number(raw);
+        const val = Number.isFinite(num) ? (axis.clampZero ? Math.max(0, num) : num) : 0;
         const angle = (Math.PI * 2 / n) * i - Math.PI / 2;
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);

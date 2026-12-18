@@ -68,7 +68,7 @@ The generated dashboard includes an interactive 3D viewer that lets you examine 
   - *Surface*: Displays a translucent volume outline surrounding the molecular frame.
 - **Atom Labels**: Click the label button to toggle atomic element symbols (C, H, O, N, S) and numerical indices directly on atom centers.
 - **Distance Measurement**: Click the measure tool, then click two separate atoms to measure the exact distance between their centers in Angstroms.
-- **Light / Dark Mode**: Click the Sun or Moon icon in the dashboard header to toggle the theme.
+- **Color Theme Selector**: Click the Sun (Light), Moon (Dark), or Monitor (System) icon in the dashboard header to switch themes.
 
 ### 2.6 Real-World Walkthrough Examples
 
@@ -216,7 +216,7 @@ Execution generates three core artifacts in the destination output directory:
 1. `compound_profile.json`: Full machine-readable dataset including identifiers, properties, drug-likeness evaluation, safety, pharmacology, bioassays, and analogs.
 2. `conformer3d.sdf`: Spatial coordinate file containing 3D atomic coordinates.
 3. `dashboard.html`: Self-contained interactive UI dashboard featuring:
-   - Light and Dark theme toggle with persistent state.
+   - Icon-only 3-way Light / Dark / System theme selector with persistent state.
    - 3D Molecular View with HiDPI rendering, specular shading, representation modes, distance measurement, atom inspector, and PNG export.
    - Oral drug-likeness radar chart mapping Lipinski and Veber criteria.
    - GHS hazard classification panel and clinical pharmacology summary.

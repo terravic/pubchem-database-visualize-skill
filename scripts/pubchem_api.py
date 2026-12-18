@@ -25,10 +25,13 @@ import io
 from itertools import islice
 import json
 import logging
+import math
+import os
 from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -120,8 +123,35 @@ def _safe_print(text: str) -> None:
         print(safe)
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Write UTF-8 text atomically in a Windows-safe manner (close temp file before os.replace)."""
+    if path.is_dir():
+        raise IsADirectoryError(f"Destination path is a directory: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def _require_positive_cid(cid: int) -> None:
-    if cid < 1:
+    if isinstance(cid, bool) or not isinstance(cid, int) or cid < 1:
         raise ValueError(f"CID must be a positive integer >= 1 (got {cid})")
 
 
@@ -129,9 +159,10 @@ def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return default
     try:
-        return float(val)
+        parsed = float(val)
     except (ValueError, TypeError):
         return default
+    return parsed if math.isfinite(parsed) else default
 
 
 def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
@@ -139,7 +170,7 @@ def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
         return default
     try:
         return int(val)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return default
 
 
@@ -204,7 +235,7 @@ def _parse_ghs_hazard(stmt: str) -> Optional[Tuple[str, str]]:
     desc = match.group(2)
     # Strip trailing bracketed category annotations in O(n) without lazy regex backtracking.
     if desc.endswith("]"):
-        bracket_idx = desc.find("[")
+        bracket_idx = desc.rfind("[")
         if bracket_idx != -1:
             desc = desc[:bracket_idx]
     return match.group(1).upper(), desc.strip()
@@ -294,8 +325,9 @@ def _load_mock_registry(
     path: Path, mtime_ns: int, size: int
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     _ = (mtime_ns, size)
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    compounds = raw.get("compounds", {}) if isinstance(raw, dict) else {}
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    raw_compounds = raw.get("compounds") if isinstance(raw, dict) else None
+    compounds = raw_compounds if isinstance(raw_compounds, dict) else {}
 
     exact_index: Dict[str, Dict[str, Any]] = {}
     lower_index: Dict[str, Dict[str, Any]] = {}
@@ -314,9 +346,11 @@ def _load_mock_registry(
             val = comp.get(field)
             if isinstance(val, str) and val:
                 exact_index.setdefault(val, comp)
-        for name in comp.get("names", ()):
-            if isinstance(name, str) and name:
-                lower_index.setdefault(name.lower(), comp)
+        raw_names = comp.get("names")
+        if isinstance(raw_names, list):
+            for name in raw_names:
+                if isinstance(name, str) and name:
+                    lower_index.setdefault(name.lower(), comp)
         for field in _MOCK_LOWER_FIELDS:
             val = comp.get(field)
             if isinstance(val, str) and val:
@@ -352,7 +386,7 @@ def _parse_bioassays_csv(csv_text: str, active_only: bool, max_records: int) -> 
     if not header:
         return _empty_bioassays()
 
-    col = {name: idx for idx, name in enumerate(header)}
+    col = {name.lstrip("\ufeff").strip(): idx for idx, name in enumerate(header)}
     outcome_idx = col.get("Activity Outcome")
     aid_idx = col.get("AID")
     assay_name_idx = col.get("Assay Name")
@@ -369,7 +403,7 @@ def _parse_bioassays_csv(csv_text: str, active_only: bool, max_records: int) -> 
     has_outcome_col = outcome_idx is not None
 
     for row in reader:
-        if not row:
+        if not row or not any(c.strip() for c in row):
             continue
         total_tested += 1
         outcome = row[outcome_idx].strip() if has_outcome_col and outcome_idx < len(row) else ""
@@ -427,12 +461,12 @@ class RateLimiter:
         window_sec: float = 60.0,
         max_per_window: int = 400,
     ):
-        if max_per_sec <= 0:
-            raise ValueError("max_per_sec must be > 0")
-        if window_sec <= 0:
-            raise ValueError("window_sec must be > 0")
-        if max_per_window <= 0:
-            raise ValueError("max_per_window must be > 0")
+        if isinstance(max_per_sec, bool) or not isinstance(max_per_sec, (int, float)) or not math.isfinite(max_per_sec) or max_per_sec <= 0:
+            raise ValueError("max_per_sec must be a finite number > 0")
+        if isinstance(window_sec, bool) or not isinstance(window_sec, (int, float)) or not math.isfinite(window_sec) or window_sec <= 0:
+            raise ValueError("window_sec must be a finite number > 0")
+        if isinstance(max_per_window, bool) or not isinstance(max_per_window, int) or max_per_window <= 0:
+            raise ValueError("max_per_window must be a positive integer > 0")
 
         self.min_interval = 1.0 / max_per_sec
         self.window_sec = float(window_sec)
@@ -483,7 +517,9 @@ class PubChemClient:
     USER_AGENT = "pubchem-database-visualize-skill/1.0.0 (https://pubchem.ncbi.nlm.nih.gov)"
     MAX_REDIRECTS = 5
 
-    def __init__(self, mock_fallback: bool = False, timeout: int = 15):
+    def __init__(self, mock_fallback: bool = False, timeout: int | float = 15):
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"timeout must be a finite number > 0 (got {timeout})")
         self.timeout = timeout
         self.mock_fallback = mock_fallback
         self.rate_limiter = RateLimiter()
@@ -519,6 +555,14 @@ class PubChemClient:
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme != "https" or (parsed.hostname or "").lower() != cls.ALLOWED_HOST:
             raise PubChemNetworkError(f"Disallowed request target: {url}")
+        if parsed.username is not None or parsed.password is not None:
+            raise PubChemNetworkError(f"Disallowed userinfo in request target: {url}")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise PubChemNetworkError(f"Invalid port in request target: {url}") from exc
+        if port not in (None, 443):
+            raise PubChemNetworkError(f"Disallowed port in request target: {url}")
         if any(seg in (".", "..") for seg in parsed.path.split("/")):
             raise PubChemNetworkError(f"Invalid path segment in request target: {url}")
 
@@ -552,44 +596,56 @@ class PubChemClient:
     def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         current_url = url
         current_method = method.upper()
+        req_kwargs = dict(kwargs)
 
         self._validate_url(current_url)
-        self.rate_limiter.wait()
 
         resp: Optional[requests.Response] = None
         try:
             for _ in range(self.MAX_REDIRECTS + 1):
+                self.rate_limiter.wait()
                 req_fn = self.session.post if current_method == "POST" else self.session.get
                 resp = req_fn(
                     current_url,
                     timeout=self.timeout,
                     allow_redirects=False,
-                    **kwargs,
+                    **req_kwargs,
                 )
                 if resp.status_code not in _REDIRECT_STATUSES:
                     break
-                location = resp.headers.get("Location")
+                location = (resp.headers.get("Location") or "").strip()
                 if not location:
                     break
                 next_url = urllib.parse.urljoin(current_url, location)
-                self._validate_url(next_url)
-                if resp.status_code == 303:
+                try:
+                    self._validate_url(next_url)
+                except PubChemNetworkError:
+                    resp.close()
+                    raise
+                if resp.status_code in (301, 302, 303) and current_method == "POST":
                     current_method = "GET"
-                    kwargs.pop("data", None)
+                    req_kwargs.pop("data", None)
+                resp.close()
                 current_url = next_url
                 resp = None
         except requests.RequestException as exc:
+            if resp is not None:
+                resp.close()
             raise PubChemNetworkError(f"Network error contacting PubChem: {exc}") from exc
 
         if resp is None:
             raise PubChemNetworkError(f"Too many redirects contacting PubChem: {url}")
         if resp.status_code in _RATE_LIMIT_STATUSES:
+            status_code = resp.status_code
+            resp.close()
             raise PubChemRateLimitError(
-                f"PubChem rate limit or service unavailable (HTTP {resp.status_code})"
+                f"PubChem rate limit or service unavailable (HTTP {status_code})"
             )
         if resp.status_code in _UPSTREAM_ERROR_STATUSES:
+            status_code = resp.status_code
+            resp.close()
             raise PubChemNetworkError(
-                f"PubChem upstream server error (HTTP {resp.status_code})"
+                f"PubChem upstream server error (HTTP {status_code})"
             )
         return resp
 
@@ -692,7 +748,9 @@ class PubChemClient:
         return {
             "cid": cid,
             "iupac_name": str(prop.get("IUPACName") or f"CID-{cid}"),
-            "canonical_smiles": str(prop.get("CanonicalSMILES") or prop.get("SMILES") or ""),
+            "canonical_smiles": str(
+                prop.get("CanonicalSMILES") or prop.get("ConnectivitySMILES") or prop.get("SMILES") or ""
+            ),
             "isomeric_smiles": str(prop.get("IsomericSMILES") or prop.get("SMILES") or ""),
             "molecular_formula": str(prop.get("MolecularFormula") or ""),
             "inchi": str(prop.get("InChI") or ""),
@@ -954,12 +1012,12 @@ class PubChemClient:
         try:
             resp = self._request("GET", url_3d)
             if resp.status_code == 200:
-                return (resp.text, True) if resp.text else (None, False)
+                return (resp.text, True) if resp.text and resp.text.strip() else (None, False)
             if resp.status_code != 404:
                 return None, False
             logger.info("3D conformer not available for CID %d; attempting 2D SDF retrieval", cid)
             resp_2d = self._request("GET", f"{self.PUG_REST_BASE}/compound/cid/{cid}/SDF")
-            if resp_2d.status_code == 200 and resp_2d.text:
+            if resp_2d.status_code == 200 and resp_2d.text and resp_2d.text.strip():
                 return resp_2d.text, False
         except PubChemNetworkError as exc:
             logger.error("Network error retrieving 3D conformer for CID %d: %s", cid, exc)
@@ -1101,7 +1159,9 @@ class PubChemClient:
         for prop in _extract_json_list(resp, "PropertyTable", "Properties"):
             if not isinstance(prop, dict):
                 continue
-            p_cid = _safe_int(prop.get("CID"), 0)
+            p_cid = _safe_int(prop.get("CID"))
+            if p_cid is None or p_cid < 1:
+                continue
             results.append({
                 "cid": p_cid,
                 "iupac_name": str(prop.get("IUPACName") or f"CID-{p_cid}"),
@@ -1114,10 +1174,9 @@ class PubChemClient:
 def _write_cli_output(output_path: Optional[str], content: str, label: str) -> int:
     if output_path is not None:
         try:
-            out = Path(output_path)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(content, encoding="utf-8")
-            logger.info("Written %s to %s", label, output_path)
+            out = Path(output_path.strip()).expanduser()
+            _atomic_write_text(out, content)
+            logger.info("Written %s to %s", label, out)
             return 0
         except OSError as exc:
             logger.error("Failed to write output file '%s': %s", output_path, exc)
@@ -1135,6 +1194,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mock", action="store_true", help="Force synthetic mock mode (offline)")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    mock_parent = argparse.ArgumentParser(add_help=False)
+    mock_parent.add_argument(
+        "--mock",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Force synthetic mock mode (offline)",
+    )
+
     cid_parent = argparse.ArgumentParser(add_help=False)
     cid_parent.add_argument("--cid", type=int, required=True, help="PubChem Compound ID (CID)")
 
@@ -1142,7 +1209,7 @@ def _build_parser() -> argparse.ArgumentParser:
     json_output_parent.add_argument("-o", "--output", help="Path to write JSON output")
 
     cmd_res = subparsers.add_parser(
-        "resolve", parents=[json_output_parent], help="Resolve chemical name/SMILES/InChI to CID"
+        "resolve", parents=[mock_parent, json_output_parent], help="Resolve chemical name/SMILES/InChI to CID"
     )
     res_group = cmd_res.add_mutually_exclusive_group(required=True)
     res_group.add_argument("--name", help="Chemical or drug name")
@@ -1150,25 +1217,25 @@ def _build_parser() -> argparse.ArgumentParser:
     res_group.add_argument("--inchi", help="InChI string")
 
     subparsers.add_parser(
-        "properties", parents=[cid_parent, json_output_parent],
+        "properties", parents=[mock_parent, cid_parent, json_output_parent],
         help="Retrieve computed properties & evaluate drug-likeness",
     )
     subparsers.add_parser(
-        "safety", parents=[cid_parent, json_output_parent],
+        "safety", parents=[mock_parent, cid_parent, json_output_parent],
         help="Retrieve GHS hazard safety classifications",
     )
     subparsers.add_parser(
-        "pharmacology", parents=[cid_parent, json_output_parent],
+        "pharmacology", parents=[mock_parent, cid_parent, json_output_parent],
         help="Retrieve clinical indications and mechanism of action",
     )
 
     cmd_conf = subparsers.add_parser(
-        "conformer3d", parents=[cid_parent], help="Retrieve 3D conformer structure in SDF format"
+        "conformer3d", parents=[mock_parent, cid_parent], help="Retrieve 3D conformer structure in SDF format"
     )
     cmd_conf.add_argument("-o", "--output", help="Path to write SDF structure output")
 
     cmd_assays = subparsers.add_parser(
-        "assays", parents=[cid_parent, json_output_parent], help="Retrieve bioassay screening results"
+        "assays", parents=[mock_parent, cid_parent, json_output_parent], help="Retrieve bioassay screening results"
     )
     cmd_assays.add_argument(
         "--active-only",
@@ -1179,7 +1246,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cmd_assays.add_argument("--max-records", type=int, default=5, help="Maximum records to retrieve")
 
     cmd_sim = subparsers.add_parser(
-        "similarity", parents=[json_output_parent],
+        "similarity", parents=[mock_parent, json_output_parent],
         help="Search for structural analogs based on 2D similarity",
     )
     sim_group = cmd_sim.add_mutually_exclusive_group(required=True)
@@ -1192,7 +1259,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _json_output(payload: Any) -> Tuple[str, str]:
-    return json.dumps(payload, indent=2), "result"
+    return json.dumps(payload, indent=2, allow_nan=False), "result"
 
 
 def _dispatch_command(client: PubChemClient, args: argparse.Namespace) -> Tuple[Optional[str], str]:

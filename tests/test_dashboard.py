@@ -255,22 +255,35 @@ def test_dashboard_js_runtime_sandbox_v2000_and_empty_state(tmp_path: Path):
     profile["identifiers"]["canonical_smiles"] = "C/C=C\\C'\"<img src=x onerror=1>"
     # Omit molecular_weight/xlogp/tpsa to verify undefined guards do not crash init()
     profile["properties"] = {
+        "xlogp": "not-a-number",
         "h_bond_donors": 0,
         "h_bond_acceptors": 0,
         "rotatable_bonds": 0,
         "heavy_atoms": 2,
     }
     profile["safety"]["hazard_statements"] = [{"code": "H302<x>", "statement": "<script>x</script>"}]
+    profile["bioassays"]["active_assays"] = [
+        {"aid": 42, "name": "SameName Assay", "target": "SameName Assay", "activity": "Active"}
+    ]
+    profile["analogs"] = [
+        {"cid": 123, "iupac_name": "test-analog", "molecular_formula": "CH4", "similarity_score": "invalid"}
+    ]
+    del profile["drug_likeness"]
 
-    # V2000 SDF with abutted negative coordinates (no space between X and Y)
+    # V2000 SDF with abutted negative coordinates, unknown element (Na), uppercase halogen (CL),
+    # a malformed atom line (atom 3), and a self-bond (1-1)
     abutted_sdf = (
         "9999\n"
         "  -OEChem-09152621003D\n"
         "\n"
-        "  2  1  0     0  0  0  0  0  0999 V2000\n"
-        " -100.1234-100.5678    0.1234 C   0  0  0  0  0  0  0  0  0  0  0  0\n"
-        "    1.0000    2.0000    3.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "  4  3  0     0  0  0  0  0  0999 V2000\n"
+        " -100.1234-100.5678    0.1234 Na  0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "    1.0000    2.0000    3.0000 CL  0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "   bad_num   bad_num   bad_num O   0  0  0  0  0  0  0  0  0  0  0  0\n"
+        "    2.0000    3.0000    4.0000 O   0  0  0  0  0  0  0  0  0  0  0  0\n"
         "  1  2  1  0  0  0  0\n"
+        "  1  1  1  0  0  0  0\n"
+        "  2  4  1  0  0  0  0\n"
         "M  END\n"
         "$$$$\n"
     )
@@ -362,6 +375,7 @@ const sandbox = {
   parseInt,
   parseFloat,
   setTimeout: () => 0,
+  clearTimeout: () => 0,
   requestAnimationFrame: () => 0,
   cancelAnimationFrame: () => 0,
   localStorage: {
@@ -439,17 +453,38 @@ assert.equal(docEl.getAttribute('data-theme'), 'dark');
 assert.equal(themeButtons[2].getAttribute('aria-pressed'), 'true');
 
 const v = sandbox.window.viewer3d;
-assert.equal(v.atoms.length, 2);
+assert.equal(v.atoms.length, 3);
+assert.equal(v.bonds.length, 2, 'Self-bond must be ignored and bond 2-4 preserved');
 assert.ok(Math.abs(v.atoms[0].origX - (-100.1234)) <= 1e-4, 'Bad X: ' + v.atoms[0].origX);
 assert.ok(Math.abs(v.atoms[0].origY - (-100.5678)) <= 1e-4, 'Bad Y: ' + v.atoms[0].origY);
 assert.ok(Math.abs(v.atoms[0].origZ - 0.1234) <= 1e-4, 'Bad Z: ' + v.atoms[0].origZ);
-assert.equal(v.atoms[0].symbol, 'C');
+assert.equal(v.atoms[0].symbol, 'Na');
+assert.equal(v.atoms[0].meta.name, 'Na', 'Unknown element must not mislabel as Carbon');
+assert.equal(v.atoms[1].symbol, 'Cl');
+assert.equal(v.atoms[1].meta.name, 'Chlorine');
+assert.equal(v.bonds[1].target, v.atoms[2], 'Bond 2-4 must target atom slot 4 despite skipped atom 3');
 assert.ok(!els['hazard-statements'].innerHTML.includes('<script>'), 'Unescaped hazard HTML');
 assert.ok(!els['properties-list'].innerHTML.includes('<img'), 'Unescaped SMILES HTML');
+assert.ok(!els['radar-svg'].innerHTML.includes('NaN'), 'Non-numeric xlogp must not emit NaN in radar SVG');
+assert.ok(!els['analogs-tbody'].innerHTML.includes('NaN'), 'Non-numeric similarity_score must not emit NaN%');
+assert.ok(!els['bioassays-tbody'].innerHTML.includes('SameName Assay — SameName Assay'), 'Duplicate target/name must be collapsed');
+assert.equal(els['ro5-status'].style.color, 'var(--viz-emerald)', 'Default compliant rule must render emerald');
 
-// Verify null SDF does NOT fabricate fake atoms and unhides empty state
+// Verify 3rd atom click in measure mode starts a fresh measurement instead of getting stuck
+sandbox.toggleMeasurement();
+assert.equal(els['btn-measure'].getAttribute('aria-pressed'), 'true');
+v.handleMeasureClick(v.atoms[0]);
+v.handleMeasureClick(v.atoms[1]);
+assert.equal(v.measureAtoms.length, 2);
+v.handleMeasureClick(v.atoms[2]);
+assert.equal(v.measureAtoms.length, 1);
+assert.equal(v.measureAtoms[0], v.atoms[2]);
+
+// Verify null SDF does NOT fabricate fake atoms, clears stale measure state, updates HUD, and unhides empty state
 v.parseSDF(null);
 assert.equal(v.atoms.length, 0);
+assert.equal(v.measureAtoms.length, 0);
+assert.equal(els['hud-atoms'].textContent, '0 Atoms');
 assert.equal(els['viewer-empty-state'].hidden, false);
 
 // Verify copyText does not throw when navigator.clipboard is missing
@@ -466,6 +501,9 @@ sandbox.copyText(makeEl('btn'), 'C/C=C\\\\C');
         ["node", str(harness_file), str(fouc_file), str(script_file)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
         check=False,
     )
     assert proc.returncode == 0, f"Node harness failed:\nstdout={proc.stdout}\nstderr={proc.stderr}"

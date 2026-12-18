@@ -563,3 +563,154 @@ def test_ambient_proxy_env_stripped_by_fixture():
 
     for var in PROXY_ENV_VARS:
         assert var not in os.environ
+
+
+def test_url_validation_rejects_non_default_port_and_userinfo(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
+    for bad_location in (
+        "https://pubchem.ncbi.nlm.nih.gov:8443/rest/pug/compound/name/aspirin/cids/JSON",
+        "https://pubchem.ncbi.nlm.nih.gov:badport/rest/pug/compound/name/aspirin/cids/JSON",
+        "https://user:pass@pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/aspirin/cids/JSON",
+    ):
+        resp = _mock_response(302, headers={"Location": bad_location})
+        monkeypatch.setattr(live_client.session, "get", lambda url, _r=resp, **kwargs: _r)
+        with pytest.raises(PubChemNetworkError):
+            live_client.resolve(name="aspirin")
+        resp.close.assert_called_once()
+
+
+def test_redirect_closes_response_rate_limits_hops_and_converts_302_post_to_get(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    with PubChemClient() as client:
+        wait_calls = []
+        monkeypatch.setattr(client.rate_limiter, "wait", lambda: wait_calls.append(1))
+
+        redir_resp = _mock_response(
+            302, headers={"Location": "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/cids/JSON"}
+        )
+        final_resp = _mock_response(200, {"IdentifierList": {"CID": [2244]}})
+        get_calls = []
+
+        monkeypatch.setattr(client.session, "post", lambda url, **kwargs: redir_resp)
+
+        def fake_get(url, **kwargs):
+            get_calls.append((url, kwargs))
+            return final_resp
+
+        monkeypatch.setattr(client.session, "get", fake_get)
+
+        assert client.resolve(smiles="C/C=C/C") == 2244
+        redir_resp.close.assert_called_once()
+        assert len(wait_calls) == 2
+        assert len(get_calls) == 1
+        assert "data" not in get_calls[0][1]
+
+        # Error responses also close underlying response handles before raising
+        err_resp = _mock_response(429)
+        monkeypatch.setattr(client.session, "get", lambda url, **kwargs: err_resp)
+        with pytest.raises(PubChemRateLimitError):
+            client.resolve(name="aspirin")
+        err_resp.close.assert_called_once()
+
+
+def test_non_finite_and_bool_validation():
+    assert pubchem_api._safe_float("NaN") is None
+    assert pubchem_api._safe_float(float("inf"), 0.0) == 0.0
+    assert pubchem_api._safe_int(float("inf"), 0) == 0
+
+    with pytest.raises(ValueError):
+        RateLimiter(max_per_sec=float("nan"))
+    with pytest.raises(ValueError):
+        RateLimiter(window_sec=float("inf"))
+    with pytest.raises(ValueError):
+        RateLimiter(max_per_window=True)
+    with pytest.raises(ValueError):
+        PubChemClient(timeout=0)
+    with pytest.raises(ValueError):
+        PubChemClient(timeout=float("nan"))
+    with pytest.raises(ValueError):
+        PubChemClient(timeout=True)
+    with PubChemClient() as client:
+        with pytest.raises(ValueError):
+            client.get_properties(True, mock=True)
+
+
+def test_bioassays_csv_bom_blank_rows_and_ghs_multiple_brackets(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
+    bom_csv = (
+        "\ufeffAID,Assay Name,Target Name,Activity Outcome,Activity Name,Activity Value [uM]\n"
+        "555,Kinase Screen,EGFR,Active,IC50,0.4\n"
+        "   ,   \n"
+    )
+    monkeypatch.setattr(live_client.session, "get", lambda url, **kwargs: _mock_response(200, text=bom_csv))
+    assays = live_client.get_bioassays(2244)
+    assert assays["total_tested"] == 1
+    assert assays["total_active"] == 1
+    assert assays["active_assays"][0]["aid"] == 555
+
+    assert pubchem_api._parse_ghs_hazard("H302: Toxic [oral] [Warning Acute Tox. 4]") == (
+        "H302",
+        "Toxic [oral]",
+    )
+
+
+def test_properties_connectivity_smiles_and_analog_invalid_cid_filtered(
+    live_client: PubChemClient, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(
+        live_client.session,
+        "get",
+        lambda url, **kwargs: _mock_response(
+            200,
+            {
+                "PropertyTable": {
+                    "Properties": [
+                        {
+                            "MolecularFormula": "C2H6O",
+                            "MolecularWeight": 46.07,
+                            "ConnectivitySMILES": "CCO",
+                            "IUPACName": "ethanol",
+                            "XLogP": "NaN",
+                        }
+                    ]
+                }
+            },
+        ),
+    )
+    props = live_client.get_properties(702)
+    assert props is not None
+    assert props["canonical_smiles"] == "CCO"
+    assert props["properties"]["xlogp"] is None
+
+    # Malformed analog property row (missing/invalid CID) falls back cleanly instead of emitting CID 0
+    monkeypatch.setattr(
+        live_client.session,
+        "get",
+        lambda url, **kwargs: _mock_response(
+            200, {"PropertyTable": {"Properties": [{"CID": "bad", "IUPACName": "broken"}]}}
+        ),
+    )
+    stubs = live_client._fetch_analog_properties([338], 85)
+    assert len(stubs) == 1
+    assert stubs[0]["cid"] == 338
+
+
+def test_cli_accepts_mock_after_subcommand_and_bom_mock_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    out_file = tmp_path / "res.json"
+    assert pubchem_api.main(["resolve", "--name", "aspirin", "--mock", "-o", f" {out_file} "]) == 0
+    assert out_file.is_file()
+
+    # UTF-8 BOM + malformed shapes in mock registry must not crash
+    bom_mock = tmp_path / "bom_mocks.json"
+    bom_mock.write_text(
+        '\ufeff{"compounds": {"1": {"cid": 1, "names": null, "iupac_name": "testmol"}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pubchem_api, "MOCK_DATA_PATH", bom_mock)
+    with PubChemClient() as client:
+        assert client.resolve(name="testmol", mock=True) == 1

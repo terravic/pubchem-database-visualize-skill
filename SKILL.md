@@ -70,7 +70,7 @@ Add `--mock` to any modular command to execute against local synthetic fixtures.
 The skill generates an interactive UI dashboard rendered in a web browser or iframe and executable locally via `./dashboard.html`.
 
 ### 3.1 Visual Dashboard Features
-- **Light & Dark Theme Engine**: Includes a dedicated theme toggle button in the header featuring clean SVG icons (Sun icon for switching to light, Moon icon for switching to dark) with zero textual clutter and persistent state.
+- **Light, Dark & System Theme Engine**: Includes an icon-only 3-way Light / Dark / System theme selector in the header (Sun, Moon, and Monitor SVG icons) with zero textual clutter, OS color-scheme sync, and persistent state.
 - **3D Molecular View**: Unified high-resolution 3D viewer featuring HiDPI Retina rendering, specular 3D CPK sphere lighting, 3D cylindrical bond shading with single/double/triple/aromatic geometry, representation modes (Ball & Stick, Stick, Spacefill, Wireframe, Translucent Surface), stable non-shifting controls, interactive distance measurement tool, hover Atom Inspector HUD tooltip, element/index label cycling, inertial orbit/pan/zoom navigation, and PNG export.
 - **Drug-Likeness Radar Chart**: Geometric SVG radar chart mapping computed physicochemical properties against Lipinski Rule of 5 and Veber rule thresholds.
 - **GHS Safety Board**: Prominent signal word indicator badge and hazard statement pills.

@@ -261,3 +261,60 @@ def test_print_summary_report_cp1252_stdio_safe(monkeypatch: pytest.MonkeyPatch,
     rendered = raw_buf.getvalue().decode("cp1252")
     assert "PUBCHEM CHEMICAL PROFILING REPORT" in rendered
     assert "tocopherol" in rendered
+
+
+def test_pipeline_explicit_brain_dir_fails_closed(tmp_path: Path):
+    out_dir = tmp_path / "aspirin_ok"
+    brain_blocker = tmp_path / "not_a_dir"
+    brain_blocker.write_text("file", encoding="utf-8")
+
+    # Explicit --brain-dir pointing to a regular file must fail closed with exit 1
+    code = execute_pipeline(
+        name="aspirin",
+        output_dir=str(out_dir),
+        brain_dir=str(brain_blocker),
+        mock=True,
+    )
+    assert code == 1
+
+    # Valid --brain-dir succeeds and writes dashboard.html
+    valid_brain = tmp_path / "brain_out"
+    code_ok = execute_pipeline(
+        name="aspirin",
+        output_dir=str(out_dir),
+        brain_dir=str(valid_brain),
+        mock=True,
+    )
+    assert code_ok == 0
+    assert (valid_brain / "dashboard.html").is_file()
+
+
+def test_print_summary_report_handles_none_mw_and_analog_rounding(capsys: pytest.CaptureFixture[str], tmp_path: Path):
+    profile = {
+        "cid": 123,
+        "identifiers": {"iupac_name": "edge-compound"},
+        "properties": {"molecular_weight": None},
+        "drug_likeness": {
+            "lipinski_rule_of_five": {"status": "COMPLIANT", "violations": 0, "violation_details": []},
+            "veber_rule": {"status": "COMPLIANT", "violations": 0, "violation_details": []},
+        },
+        "safety": {"signal_word": "NOT_CLASSIFIED", "hazard_statements": []},
+        "pharmacology": {"indications": "None", "mechanism_of_action": "None", "targets": []},
+        "bioassays": {"total_tested": 0, "total_active": 0},
+        "analogs": [
+            {"cid": 1, "iupac_name": "analog-none", "similarity_score": None},
+            {"cid": 2, "iupac_name": "analog-57", "similarity_score": 0.57},
+        ],
+    }
+    print_summary_report(profile, tmp_path)
+    out = capsys.readouterr().out
+    assert "Molecular Weight     : N/A" in out
+    assert "analog-none (0%)" in out
+    assert "analog-57 (57%)" in out
+
+
+def test_resolve_output_dir_guards_windows_reserved_and_long_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(run_pipeline, "PROJECT_ROOT", tmp_path)
+    assert run_pipeline._resolve_output_dir(None, "CON", 2244).name == "cid_2244"
+    long_slug = run_pipeline._resolve_output_dir(None, "a" * 200, 2244).name
+    assert len(long_slug) <= 80

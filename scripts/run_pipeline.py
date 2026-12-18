@@ -33,7 +33,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from pubchem_api import PROJECT_ROOT, PubChemClient, PubChemNetworkError, _configure_utf8_stdio, _safe_print
+from pubchem_api import (
+    PROJECT_ROOT,
+    PubChemClient,
+    PubChemNetworkError,
+    _atomic_write_text,
+    _configure_utf8_stdio,
+    _safe_float,
+    _safe_print,
+)
 
 logger = logging.getLogger("run_pipeline")
 
@@ -55,6 +63,12 @@ _JS_JSON_TRANS = str.maketrans({
 })
 _RULE_HEAVY = "=" * 80
 _RULE_LIGHT = "-" * 80
+_MAX_SLUG_LEN = 80
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 _LICENSE_NOTICE = (
     "PubChem Data Usage and Citation Acknowledgment\n"
     "==============================================\n"
@@ -99,7 +113,7 @@ def _stat_regular_file(path: Path) -> Tuple[int, int]:
 @lru_cache(maxsize=4)
 def _load_schema_validator(path: Path, mtime_ns: int, size: int) -> Any:
     _ = (mtime_ns, size)
-    schema = json.loads(path.read_text(encoding="utf-8"))
+    schema = json.loads(path.read_text(encoding="utf-8-sig"))
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls.check_schema(schema)
     return validator_cls(schema)
@@ -127,7 +141,7 @@ def validate_profile_schema(profile: Dict[str, Any]) -> None:
 
 def _safe_js_json(obj: Any) -> str:
     """Serialize JSON safely for embedding inside an inline HTML <script> tag."""
-    return json.dumps(obj).translate(_JS_JSON_TRANS)
+    return json.dumps(obj, allow_nan=False).translate(_JS_JSON_TRANS)
 
 
 @lru_cache(maxsize=4)
@@ -155,7 +169,7 @@ def generate_dashboard_html(profile: Dict[str, Any], sdf_content: Optional[str],
     """
     Synthesizes self-contained interactive UI dashboard HTML file.
     """
-    output_path.write_text(_render_dashboard_html(profile, sdf_content), encoding="utf-8")
+    _atomic_write_text(output_path, _render_dashboard_html(profile, sdf_content))
     logger.info("Generated interactive UI dashboard at %s", output_path)
 
 
@@ -172,6 +186,9 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
     assays = profile["bioassays"]
     analogs = profile["analogs"]
 
+    mw = _safe_float(props.get("molecular_weight"))
+    mw_str = f"{mw:.2f} g/mol" if mw is not None else "N/A"
+
     lines = [
         f"\n{_RULE_HEAVY}",
         f"PUBCHEM CHEMICAL PROFILING REPORT: {ident.get('iupac_name', 'Unknown')}",
@@ -179,7 +196,7 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
         f"PubChem CID          : {profile['cid']}",
         f"IUPAC Name           : {ident.get('iupac_name', 'N/A')}",
         f"Molecular Formula    : {ident.get('molecular_formula', 'N/A')}",
-        f"Molecular Weight     : {props.get('molecular_weight', 0.0):.2f} g/mol",
+        f"Molecular Weight     : {mw_str}",
         f"InChIKey             : {ident.get('inchi_key', 'N/A')}",
         f"Canonical SMILES     : {ident.get('canonical_smiles', 'N/A')}",
         _RULE_LIGHT,
@@ -203,7 +220,7 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
     if safety.get("hazard_statements"):
         lines.append("Hazard Statements    :")
         for h in safety["hazard_statements"][:5]:
-            lines.append(f"  - {h['code']}: {h['statement']}")
+            lines.append(f"  - {h.get('code', '')}: {h.get('statement', '')}")
     else:
         lines.append("Hazard Statements    : No mandatory classifications filed")
 
@@ -221,7 +238,8 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
     if analogs:
         def _fmt_analog(analog: Dict[str, Any]) -> str:
             label = analog.get("iupac_name") or f"CID-{analog.get('cid')}"
-            pct = int(analog.get("similarity_score", 0) * 100)
+            score = _safe_float(analog.get("similarity_score"), 0.0)
+            pct = round((score if score is not None else 0.0) * 100)
             return f"{label} ({pct}%)"
 
         analogs_str = ", ".join(_fmt_analog(a) for a in analogs[:3])
@@ -275,15 +293,17 @@ def _resolve_target_cid(
 
 def _resolve_output_dir(output_dir: Optional[str], name: Optional[str], resolved_cid: int) -> Path:
     if output_dir is not None:
-        return Path(output_dir.strip()).resolve()
+        return Path(output_dir.strip()).expanduser().resolve()
     raw_slug = "".join(c if c.isalnum() else "_" for c in (name or str(resolved_cid))).strip("_")
-    return (PROJECT_ROOT / "output" / (raw_slug or f"cid_{resolved_cid}")).resolve()
+    raw_slug = raw_slug[:_MAX_SLUG_LEN].strip("_")
+    if not raw_slug or raw_slug.upper() in _WIN_RESERVED_NAMES:
+        raw_slug = f"cid_{resolved_cid}"
+    return (PROJECT_ROOT / "output" / raw_slug).resolve()
 
 
 def _write_optional_dashboard(rendered_html: str, dest_path: Path, label: str) -> None:
     try:
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dest_path.write_text(rendered_html, encoding="utf-8")
+        _atomic_write_text(dest_path, rendered_html)
         logger.info("Updated %s at %s", label, dest_path)
     except OSError as exc:
         logger.warning("Failed to write %s at %s: %s", label, dest_path, exc)
@@ -352,19 +372,19 @@ def _write_primary_artifacts(
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     profile_json_path = dest_dir / "compound_profile.json"
-    profile_json_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    _atomic_write_text(profile_json_path, json.dumps(profile, indent=2, allow_nan=False))
     logger.info("Saved compound profile to %s", profile_json_path)
 
     sdf_path = dest_dir / "conformer3d.sdf"
     if conformer_sdf:
-        sdf_path.write_text(conformer_sdf, encoding="utf-8")
+        _atomic_write_text(sdf_path, conformer_sdf)
         logger.info("Saved 3D conformer SDF to %s", sdf_path)
     else:
         logger.warning("No 3D/2D conformer available; writing valid empty V2000 record to SDF file")
-        sdf_path.write_text(_EMPTY_V2000_TEMPLATE.format(cid=profile["cid"]), encoding="utf-8")
+        _atomic_write_text(sdf_path, _EMPTY_V2000_TEMPLATE.format(cid=profile["cid"]))
 
     dashboard_path = dest_dir / "dashboard.html"
-    dashboard_path.write_text(rendered_dashboard, encoding="utf-8")
+    _atomic_write_text(dashboard_path, rendered_dashboard)
     logger.info("Generated interactive UI dashboard at %s", dashboard_path)
 
 
@@ -418,8 +438,13 @@ def run_pipeline(
         return 1
 
     if brain_dir is not None:
-        brain_dest = Path(brain_dir.strip()).resolve() / "dashboard.html"
-        _write_optional_dashboard(rendered_dashboard, brain_dest, "dashboard artifact")
+        brain_dest = Path(brain_dir.strip()).expanduser().resolve() / "dashboard.html"
+        try:
+            _atomic_write_text(brain_dest, rendered_dashboard)
+            logger.info("Updated dashboard artifact at %s", brain_dest)
+        except OSError as exc:
+            logger.error("Failed to write --brain-dir dashboard artifact at '%s': %s", brain_dest, exc)
+            return 1
 
     # Only update root dashboard when artifacts live inside PROJECT_ROOT/output/.
     output_root = (PROJECT_ROOT / "output").resolve()
