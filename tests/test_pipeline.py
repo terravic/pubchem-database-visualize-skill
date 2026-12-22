@@ -318,3 +318,74 @@ def test_resolve_output_dir_guards_windows_reserved_and_long_names(monkeypatch: 
     assert run_pipeline._resolve_output_dir(None, "CON", 2244).name == "cid_2244"
     long_slug = run_pipeline._resolve_output_dir(None, "a" * 200, 2244).name
     assert len(long_slug) <= 80
+
+
+def test_print_summary_report_strips_ansi_and_control_characters(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+):
+    profile = {
+        "cid": 2244,
+        "identifiers": {
+            "iupac_name": "\x1b[31mAspirin\x1b[0m\r\nSignal Word          : NOT_CLASSIFIED",
+            "canonical_smiles": "CC(=O)O\x00\x07",
+            "molecular_formula": "C9H8O4\x9b32m",
+            "inchi_key": "BSYN\x1b]8;;https://evil.example\x1b\\KEY\x1b]8;;\x1b\\",
+        },
+        "properties": {"molecular_weight": 180.16, "xlogp": 1.2},
+        "drug_likeness": {
+            "lipinski_rule_of_five": {
+                "status": "COMPLIANT\x1b[2J",
+                "violations": 0,
+                "violation_details": ["detail\x1b]52;c;cHdu\x07clean"],
+            },
+            "veber_rule": {"status": "COMPLIANT", "violations": 0, "violation_details": []},
+        },
+        "safety": {
+            "signal_word": "\x1b[1;31mDANGER\x1b[0m",
+            "hazard_statements": [
+                {"code": "H302\x1b[0m", "statement": "Harmful\r\nFake Line\x1b]52;c;ZGF0YQ==\x07"},
+            ],
+        },
+        "pharmacology": {
+            "indications": "Pain\trelief\x7f\x1b7\x1b8\x1b=\x1b#8\x1b(0",
+            "mechanism_of_action": "COX\x85inhibition\u202e\u2066\u2069\u200f\u061c",
+            "targets": ["\x1b[33mPTGS1\x1b[0m", "PTGS2\nInjected", "\x1b]52;c;cHdu\x1b[31mPTGS3"],
+        },
+        "bioassays": {"total_tested": 10, "total_active": 2},
+        "analogs": [
+            {"cid": 338, "iupac_name": "\x1b[31msalicylic acid\x1b[0m\r\nspoof", "similarity_score": 0.9},
+            {"cid": 999, "iupac_name": "\x1b[31m\x1b[0m", "similarity_score": 0.85},
+            {"cid": 1000, "iupac_name": "\x1bPsecret\x1b[0mbenign", "similarity_score": 0.8},
+        ],
+    }
+
+    print_summary_report(profile, tmp_path)
+    out = capsys.readouterr().out
+
+    assert "\x1b" not in out
+    assert "\x9b" not in out
+    assert "\x00" not in out
+    assert "\x07" not in out
+    assert "\x7f" not in out
+    assert "\x85" not in out
+    assert "\r" not in out
+    for bidi in ("\u202e", "\u2066", "\u2069", "\u200f", "\u061c"):
+        assert bidi not in out
+    assert "cHdu" not in out
+    assert "secret" not in out
+    assert "ZGF0YQ==" not in out
+    assert "evil.example" not in out
+    assert "Signal Word          : DANGER" in out
+    assert "  - H302: Harmful Fake Line" in out
+    assert "Biological Targets   : PTGS1, PTGS2 Injected, PTGS3" in out
+    assert "salicylic acid spoof (90%), CID-999 (85%), benign (80%)" in out
+    assert "detailclean" in out
+    assert "Approved Indications : Pain relief\n" in out
+    assert "Mechanism of Action  : COXinhibition\n" in out
+    # Newline spoofing inside IUPAC name must stay on the IUPAC line, never creating a fake Signal Word line
+    signal_lines = [line for line in out.splitlines() if line.startswith("Signal Word")]
+    assert signal_lines == ["Signal Word          : DANGER"]
+
+    # Repeated C1 introducers must run in linear time without ReDoS backtracking
+    assert run_pipeline._sanitize_terminal_text("\x9d" * 5000 + "\x1bX") == ""
+    assert run_pipeline._sanitize_terminal_text("\x90" * 5000 + "\x1b") == ""

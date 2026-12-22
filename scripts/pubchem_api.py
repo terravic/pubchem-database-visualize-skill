@@ -16,13 +16,13 @@ NCBI PubChem PUG REST and PUG View services, with optional synthetic mock mode.
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator
 import copy
 import csv
-from functools import lru_cache
+import errno
 import io
-from itertools import islice
+from itertools import chain, islice
 import json
 import logging
 import math
@@ -34,7 +34,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, TypeVar, overload
 import urllib.parse
 
 import requests
@@ -52,6 +52,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MOCK_DATA_PATH = PROJECT_ROOT / "assets" / "synthetic_mocks.json"
 
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_POST_TO_GET_REDIRECT_STATUSES = frozenset({301, 302, 303})
 _RATE_LIMIT_STATUSES = frozenset({429, 503})
 _UPSTREAM_ERROR_STATUSES = frozenset({500, 502, 504})
 
@@ -82,13 +83,17 @@ _GHS_HAZARD_RE = re.compile(r"^(H\d{3}[A-Za-z]?)(?:\s*\([^)]*\))?:\s*(.*)$")
 _GHS_PRECAUTION_RE = re.compile(r"P\d{3}(?:\+P\d{3})*")
 _GHS_PICTOGRAM_CODE_RE = re.compile(r"(GHS\d{2})")
 _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
+_AUTHORITY_USERINFO_RE = re.compile(r"//[^/?#]*@")
 _MAX_GHS_STATEMENTS = 10
 
+_MOA_KEYWORD = "mechanism of action"
 _PATH_INDICATION_KEYWORDS = ("indication", "therapeutic uses")
 _NAME_INDICATION_KEYWORDS = ("indication", "therapeutic")
 _TARGET_KEYWORDS = ("target", "macromolecule", "interacting gene", "receptor")
 _MAX_TARGET_TAG_LEN = 120
 _MAX_PHARM_TARGETS = 15
+
+_T = TypeVar("_T")
 
 
 class PubChemError(Exception):
@@ -101,6 +106,10 @@ class PubChemNetworkError(PubChemError):
 
 class PubChemRateLimitError(PubChemNetworkError):
     """Raised when PubChem responds with HTTP 429 or 503 after retries."""
+
+
+class PubChemDisallowedTargetError(PubChemNetworkError):
+    """Raised when a request or redirect target violates URL security policy."""
 
 
 def _configure_utf8_stdio() -> None:
@@ -150,11 +159,119 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def _require_positive_cid(cid: int) -> None:
-    if isinstance(cid, bool) or not isinstance(cid, int) or cid < 1:
-        raise ValueError(f"CID must be a positive integer >= 1 (got {cid})")
+def _require_positive_finite(value: Any, name: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"{name} must be a finite number > 0 (got {value})")
+    return float(value)
 
 
+def _require_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer >= 1 (got {value})")
+    return value
+
+
+def _read_regular_file(path: Path, encoding: str = "utf-8") -> Tuple[os.stat_result, os.stat_result, str]:
+    """Open a regular file once with O_NONBLOCK and validate fstat before reading."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if not isinstance(exc, IsADirectoryError):
+            try:
+                is_dir = path.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path)) from exc
+        raise
+
+    try:
+        st_before = os.fstat(fd)
+        if stat.S_ISDIR(st_before.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+        if not stat.S_ISREG(st_before.st_mode):
+            raise OSError(errno.EINVAL, "Not a regular file", str(path))
+    except BaseException:
+        os.close(fd)
+        raise
+
+    with os.fdopen(fd, "rb") as raw, io.TextIOWrapper(raw, encoding=encoding) as handle:
+        content = handle.read()
+        st_after = os.fstat(raw.fileno())
+    return st_before, st_after, content
+
+
+def _cache_file_loader(
+    maxsize: int = 4, *, encoding: str = "utf-8"
+) -> Callable[[Callable[[str], _T]], Callable[[Path], _T]]:
+    """Cache a regular-file text loader keyed by (path, dev, ino, mtime_ns, size)."""
+    def decorator(loader: Callable[[str], _T]) -> Callable[[Path], _T]:
+        cache: OrderedDict[Tuple[Path, int, int, int, int], _T] = OrderedDict()
+        lock = threading.Lock()
+
+        def wrapper(path: Path) -> _T:
+            # Fast path: stat once to serve cache hits without opening the file.
+            st = path.stat()
+            if stat.S_ISDIR(st.st_mode):
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(errno.EINVAL, "Not a regular file", str(path))
+
+            fast_key = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+            with lock:
+                if fast_key in cache:
+                    cache.move_to_end(fast_key)
+                    return cache[fast_key]
+
+            # Cache miss: open once, verify fstat on the same fd, and key from fstat.
+            st_before, st_after, content = _read_regular_file(path, encoding=encoding)
+            result = loader(content)
+            if (
+                maxsize > 0
+                and st_before.st_mtime_ns == st_after.st_mtime_ns
+                and st_before.st_size == st_after.st_size
+            ):
+                actual_key = (
+                    path,
+                    st_after.st_dev,
+                    st_after.st_ino,
+                    st_after.st_mtime_ns,
+                    st_after.st_size,
+                )
+                with lock:
+                    cache[actual_key] = result
+                    cache.move_to_end(actual_key)
+                    while len(cache) > maxsize:
+                        cache.popitem(last=False)
+            return result
+
+        def cache_clear() -> None:
+            with lock:
+                cache.clear()
+
+        for attr in ("__name__", "__qualname__", "__doc__", "__module__"):
+            setattr(wrapper, attr, getattr(loader, attr))
+        wrapper.cache_clear = cache_clear  # type: ignore[attr-defined]
+        return wrapper
+
+    return decorator
+
+
+@overload
+def _safe_float(val: Any, default: float) -> float: ...
+@overload
+def _safe_float(val: Any, default: None = None) -> Optional[float]: ...
 def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
     if val is None or isinstance(val, bool):
         return default
@@ -165,6 +282,10 @@ def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
     return parsed if math.isfinite(parsed) else default
 
 
+@overload
+def _safe_int(val: Any, default: int) -> int: ...
+@overload
+def _safe_int(val: Any, default: None = None) -> Optional[int]: ...
 def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
     if val is None or isinstance(val, bool):
         return default
@@ -189,33 +310,33 @@ def _parse_json_dict(resp: requests.Response) -> Dict[str, Any]:
 
 
 def _iter_pug_view_info(
-    node: Any, heading_path: Tuple[str, ...] = ()
+    node: Any,
 ) -> Iterator[Tuple[Tuple[str, ...], Dict[str, Any], List[Any]]]:
-    stack: List[Tuple[Any, Tuple[str, ...]]] = [(node, heading_path)]
+    stack: List[Tuple[Any, Tuple[str, ...]]] = [(node, ())]
     while stack:
         cur, path = stack.pop()
-        if isinstance(cur, dict):
-            toc = cur.get("TOCHeading")
-            cur_path = path + (toc.lower(),) if isinstance(toc, str) and toc else path
-            infos = cur.get("Information")
-            if isinstance(infos, list):
-                for info in infos:
-                    if not isinstance(info, dict):
-                        continue
-                    val = info.get("Value")
-                    swm_list = val.get("StringWithMarkup") if isinstance(val, dict) else None
-                    yield cur_path, info, swm_list if isinstance(swm_list, list) else []
-            children = [
-                value
-                for key, value in cur.items()
-                if key != "Information" and isinstance(value, (dict, list))
-            ]
-            for child in reversed(children):
-                stack.append((child, cur_path))
-        elif isinstance(cur, list):
-            for item in reversed(cur):
-                if isinstance(item, (dict, list)):
-                    stack.append((item, path))
+        if isinstance(cur, list):
+            stack.extend((item, path) for item in reversed(cur) if isinstance(item, (dict, list)))
+            continue
+        if not isinstance(cur, dict):
+            continue
+
+        toc = cur.get("TOCHeading")
+        cur_path = path + (toc.lower(),) if isinstance(toc, str) and toc else path
+        infos = cur.get("Information")
+        if isinstance(infos, list):
+            for info in infos:
+                if not isinstance(info, dict):
+                    continue
+                val = info.get("Value")
+                swm_list = val.get("StringWithMarkup") if isinstance(val, dict) else None
+                yield cur_path, info, swm_list if isinstance(swm_list, list) else []
+
+        stack.extend(
+            (value, cur_path)
+            for key, value in reversed(cur.items())
+            if key != "Information" and isinstance(value, (dict, list))
+        )
 
 
 def _extract_markup_strings(swm_list: List[Any]) -> List[str]:
@@ -287,9 +408,6 @@ def _append_ghs_precautions(
     precautionary_statements: List[Dict[str, str]],
     seen_p_codes: set[str],
 ) -> None:
-    remaining = _MAX_GHS_STATEMENTS - len(precautionary_statements)
-    if remaining <= 0:
-        return
     codes = (
         code
         for line in _extract_markup_strings(swm_list)
@@ -320,18 +438,48 @@ def _append_ghs_pictograms(
                 pictograms.append(label)
 
 
-@lru_cache(maxsize=2)
+class _PathFlags(NamedTuple):
+    has_moa: bool
+    has_indication: bool
+    has_target: bool
+
+
+def _classify_pharmacology_path(heading_path: Tuple[str, ...]) -> _PathFlags:
+    path_str = " / ".join(heading_path)
+    return _PathFlags(
+        has_moa=_MOA_KEYWORD in path_str,
+        has_indication=any(kw in path_str for kw in _PATH_INDICATION_KEYWORDS),
+        has_target=any(kw in path_str for kw in _TARGET_KEYWORDS),
+    )
+
+
+def _append_pharmacology_targets(
+    strings: List[str],
+    targets: List[str],
+    seen_targets: set[str],
+) -> None:
+    for entry in strings:
+        # Avoid capturing multi-sentence prose paragraphs as target tags.
+        if len(entry) > _MAX_TARGET_TAG_LEN or entry in seen_targets:
+            continue
+        seen_targets.add(entry)
+        targets.append(entry)
+        if len(targets) >= _MAX_PHARM_TARGETS:
+            return
+
+
+@_cache_file_loader(maxsize=2, encoding="utf-8-sig")
 def _load_mock_registry(
-    path: Path, mtime_ns: int, size: int
+    content: str,
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    _ = (mtime_ns, size)
-    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    raw = json.loads(content)
     raw_compounds = raw.get("compounds") if isinstance(raw, dict) else None
     compounds = raw_compounds if isinstance(raw_compounds, dict) else {}
 
     exact_index: Dict[str, Dict[str, Any]] = {}
     lower_index: Dict[str, Dict[str, Any]] = {}
 
+    # Index top-level keys first so canonical keys take setdefault precedence over aliases.
     for key, comp in compounds.items():
         if isinstance(comp, dict):
             exact_index.setdefault(key, comp)
@@ -347,14 +495,13 @@ def _load_mock_registry(
             if isinstance(val, str) and val:
                 exact_index.setdefault(val, comp)
         raw_names = comp.get("names")
-        if isinstance(raw_names, list):
-            for name in raw_names:
-                if isinstance(name, str) and name:
-                    lower_index.setdefault(name.lower(), comp)
-        for field in _MOCK_LOWER_FIELDS:
-            val = comp.get(field)
-            if isinstance(val, str) and val:
-                lower_index.setdefault(val.lower(), comp)
+        lower_candidates = chain(
+            raw_names if isinstance(raw_names, list) else (),
+            (comp.get(field) for field in _MOCK_LOWER_FIELDS),
+        )
+        for candidate in lower_candidates:
+            if isinstance(candidate, str) and candidate:
+                lower_index.setdefault(candidate.lower(), comp)
 
     return exact_index, lower_index
 
@@ -461,16 +608,9 @@ class RateLimiter:
         window_sec: float = 60.0,
         max_per_window: int = 400,
     ):
-        if isinstance(max_per_sec, bool) or not isinstance(max_per_sec, (int, float)) or not math.isfinite(max_per_sec) or max_per_sec <= 0:
-            raise ValueError("max_per_sec must be a finite number > 0")
-        if isinstance(window_sec, bool) or not isinstance(window_sec, (int, float)) or not math.isfinite(window_sec) or window_sec <= 0:
-            raise ValueError("window_sec must be a finite number > 0")
-        if isinstance(max_per_window, bool) or not isinstance(max_per_window, int) or max_per_window <= 0:
-            raise ValueError("max_per_window must be a positive integer > 0")
-
-        self.min_interval = 1.0 / max_per_sec
-        self.window_sec = float(window_sec)
-        self.max_per_window = int(max_per_window)
+        self.min_interval = 1.0 / _require_positive_finite(max_per_sec, "max_per_sec")
+        self.window_sec = _require_positive_finite(window_sec, "window_sec")
+        self.max_per_window = _require_positive_int(max_per_window, "max_per_window")
         self.last_request_time = 0.0
         self._timestamps: deque[float] = deque()
         self._lock = threading.Lock()
@@ -505,6 +645,21 @@ class RateLimiter:
             self._timestamps.append(now)
 
 
+def _format_url_for_error(url: str) -> str:
+    """Redact URL userinfo and escape control/non-ASCII characters for safe error logging."""
+    redacted = _AUTHORITY_USERINFO_RE.sub("//<redacted>@", url)
+    try:
+        parsed = urllib.parse.urlsplit(redacted)
+    except ValueError:
+        parsed = None
+    if parsed is not None and "@" in parsed.netloc:
+        _, hostport = parsed.netloc.rsplit("@", 1)
+        redacted = urllib.parse.urlunsplit(parsed._replace(netloc=f"<redacted>@{hostport}"))
+    if len(redacted) > 512:
+        redacted = redacted[:512] + "..."
+    return ascii(redacted)
+
+
 class PubChemClient:
     """
     Client for NCBI PubChem PUG REST and PUG View APIs,
@@ -512,15 +667,14 @@ class PubChemClient:
     """
 
     ALLOWED_HOST = "pubchem.ncbi.nlm.nih.gov"
+    ALLOWED_PATH_PREFIXES = ("/rest/pug/", "/rest/pug_view/")
     PUG_REST_BASE = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
     PUG_VIEW_BASE = "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data"
     USER_AGENT = "pubchem-database-visualize-skill/1.0.0 (https://pubchem.ncbi.nlm.nih.gov)"
     MAX_REDIRECTS = 5
 
     def __init__(self, mock_fallback: bool = False, timeout: int | float = 15):
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError(f"timeout must be a finite number > 0 (got {timeout})")
-        self.timeout = timeout
+        self.timeout = _require_positive_finite(timeout, "timeout")
         self.mock_fallback = mock_fallback
         self.rate_limiter = RateLimiter()
         self.session = requests.Session()
@@ -550,21 +704,56 @@ class PubChemClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    @staticmethod
+    def _has_control_chars(value: str) -> bool:
+        return any(ord(ch) <= 0x1F or 0x7F <= ord(ch) <= 0x9F for ch in value)
+
+    @staticmethod
+    def _has_dot_segments(path: str) -> bool:
+        for seg in path.split("/"):
+            decoded = urllib.parse.unquote(seg)
+            if decoded in (".", "..") or decoded.split(";", 1)[0] in (".", ".."):
+                return True
+        return False
+
     @classmethod
     def _validate_url(cls, url: str) -> None:
-        parsed = urllib.parse.urlparse(url)
+        if cls._has_control_chars(url):
+            raise PubChemDisallowedTargetError(
+                f"Control character in request target URL: {_format_url_for_error(url)}"
+            )
+        try:
+            parsed = urllib.parse.urlsplit(url)
+        except ValueError as exc:
+            raise PubChemDisallowedTargetError(
+                f"Malformed request target URL: {_format_url_for_error(url)}"
+            ) from exc
         if parsed.scheme != "https" or (parsed.hostname or "").lower() != cls.ALLOWED_HOST:
-            raise PubChemNetworkError(f"Disallowed request target: {url}")
+            raise PubChemDisallowedTargetError(
+                f"Disallowed request target: {_format_url_for_error(url)}"
+            )
         if parsed.username is not None or parsed.password is not None:
-            raise PubChemNetworkError(f"Disallowed userinfo in request target: {url}")
+            raise PubChemDisallowedTargetError(
+                f"Disallowed userinfo in request target: {_format_url_for_error(url)}"
+            )
         try:
             port = parsed.port
         except ValueError as exc:
-            raise PubChemNetworkError(f"Invalid port in request target: {url}") from exc
+            raise PubChemDisallowedTargetError(
+                f"Invalid port in request target: {_format_url_for_error(url)}"
+            ) from exc
         if port not in (None, 443):
-            raise PubChemNetworkError(f"Disallowed port in request target: {url}")
-        if any(seg in (".", "..") for seg in parsed.path.split("/")):
-            raise PubChemNetworkError(f"Invalid path segment in request target: {url}")
+            raise PubChemDisallowedTargetError(
+                f"Disallowed port in request target: {_format_url_for_error(url)}"
+            )
+        if cls._has_dot_segments(parsed.path):
+            raise PubChemDisallowedTargetError(
+                f"Invalid path segment in request target: {_format_url_for_error(url)}"
+            )
+        if not parsed.path.startswith(cls.ALLOWED_PATH_PREFIXES):
+            raise PubChemDisallowedTargetError(
+                f"Disallowed path prefix in request target: {_format_url_for_error(url)}"
+            )
 
     @classmethod
     def _build_resolve_request(
@@ -593,55 +782,15 @@ class PubChemClient:
 
         raise ValueError("One of name, smiles, or inchi must be specified for resolution")
 
-    def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
-        current_url = url
-        current_method = method.upper()
-        req_kwargs = dict(kwargs)
-
-        self._validate_url(current_url)
-
-        resp: Optional[requests.Response] = None
-        try:
-            for _ in range(self.MAX_REDIRECTS + 1):
-                self.rate_limiter.wait()
-                req_fn = self.session.post if current_method == "POST" else self.session.get
-                resp = req_fn(
-                    current_url,
-                    timeout=self.timeout,
-                    allow_redirects=False,
-                    **req_kwargs,
-                )
-                if resp.status_code not in _REDIRECT_STATUSES:
-                    break
-                location = (resp.headers.get("Location") or "").strip()
-                if not location:
-                    break
-                next_url = urllib.parse.urljoin(current_url, location)
-                try:
-                    self._validate_url(next_url)
-                except PubChemNetworkError:
-                    resp.close()
-                    raise
-                if resp.status_code in (301, 302, 303) and current_method == "POST":
-                    current_method = "GET"
-                    req_kwargs.pop("data", None)
-                resp.close()
-                current_url = next_url
-                resp = None
-        except requests.RequestException as exc:
-            if resp is not None:
-                resp.close()
-            raise PubChemNetworkError(f"Network error contacting PubChem: {exc}") from exc
-
-        if resp is None:
-            raise PubChemNetworkError(f"Too many redirects contacting PubChem: {url}")
+    @staticmethod
+    def _check_response_status(resp: requests.Response) -> requests.Response:
         if resp.status_code in _RATE_LIMIT_STATUSES:
             status_code = resp.status_code
             resp.close()
             raise PubChemRateLimitError(
                 f"PubChem rate limit or service unavailable (HTTP {status_code})"
             )
-        if resp.status_code in _UPSTREAM_ERROR_STATUSES:
+        if 500 <= resp.status_code < 600:
             status_code = resp.status_code
             resp.close()
             raise PubChemNetworkError(
@@ -649,15 +798,89 @@ class PubChemClient:
             )
         return resp
 
+    def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        current_url = url
+        current_method = method.upper()
+        req_kwargs = dict(kwargs)
+
+        self._validate_url(current_url)
+
+        for _ in range(self.MAX_REDIRECTS + 1):
+            self.rate_limiter.wait()
+            req_fn = self.session.post if current_method == "POST" else self.session.get
+            try:
+                resp = req_fn(
+                    current_url,
+                    timeout=self.timeout,
+                    allow_redirects=False,
+                    **req_kwargs,
+                )
+            except requests.RequestException as exc:
+                raise PubChemNetworkError(f"Network error contacting PubChem: {exc}") from exc
+
+            if resp.status_code not in _REDIRECT_STATUSES:
+                return self._check_response_status(resp)
+
+            raw_location = resp.headers.get("Location")
+            if not raw_location:
+                return resp
+            if self._has_control_chars(raw_location):
+                resp.close()
+                raise PubChemDisallowedTargetError(
+                    f"Control character in redirect target URL: {_format_url_for_error(raw_location)}"
+                )
+            location = raw_location.strip(" ")
+            if not location:
+                return resp
+
+            status_code = resp.status_code
+            resp.close()
+            try:
+                parsed_location = urllib.parse.urlsplit(location)
+            except ValueError as exc:
+                raise PubChemDisallowedTargetError(
+                    f"Malformed redirect target URL: {_format_url_for_error(location)}"
+                ) from exc
+            if self._has_dot_segments(parsed_location.path):
+                raise PubChemDisallowedTargetError(
+                    f"Invalid path segment in redirect target: {_format_url_for_error(location)}"
+                )
+            try:
+                next_url = urllib.parse.urljoin(current_url, location)
+            except ValueError as exc:
+                raise PubChemDisallowedTargetError(
+                    f"Malformed redirect target URL: {_format_url_for_error(location)}"
+                ) from exc
+            self._validate_url(next_url)
+            if status_code in _POST_TO_GET_REDIRECT_STATUSES and current_method == "POST":
+                current_method = "GET"
+                req_kwargs.pop("data", None)
+            current_url = next_url
+
+        raise PubChemNetworkError(
+            f"Too many redirects contacting PubChem: {_format_url_for_error(url)}"
+        )
+
+    def _request_or_fallback(
+        self, method: str, url: str, error_context: str, **kwargs: Any
+    ) -> Optional[requests.Response]:
+        """Run a live request; return None only when mock_fallback handles a network error."""
+        try:
+            return self._request(method, url, **kwargs)
+        except PubChemDisallowedTargetError:
+            raise
+        except PubChemNetworkError as exc:
+            logger.error("Network error %s: %s", error_context, exc)
+            if self.mock_fallback:
+                return None
+            raise
+
     def _lookup_mock_compound(self, query: str) -> Optional[Dict[str, Any]]:
         query_raw = str(query).strip()
         if not query_raw:
             return None
         try:
-            st = MOCK_DATA_PATH.stat()
-            if stat.S_ISDIR(st.st_mode):
-                raise IsADirectoryError(MOCK_DATA_PATH)
-            exact_index, lower_index = _load_mock_registry(MOCK_DATA_PATH, st.st_mtime_ns, st.st_size)
+            exact_index, lower_index = _load_mock_registry(MOCK_DATA_PATH)
         except (FileNotFoundError, IsADirectoryError):
             logger.warning("Mock data file not found at %s", MOCK_DATA_PATH)
             return None
@@ -682,14 +905,10 @@ class PubChemClient:
             logger.error("Compound '%s' not found in synthetic mock registry", cleaned)
             return None
 
-        try:
-            resp = self._request(method, url, **req_kwargs)
-        except PubChemNetworkError as exc:
-            logger.error("Network error during identifier resolution: %s", exc)
-            if self.mock_fallback:
-                logger.info("Attempting resolution fallback against synthetic mock database")
-                return self.resolve(name=name, smiles=smiles, inchi=inchi, mock=True)
-            raise
+        resp = self._request_or_fallback(method, url, "during identifier resolution", **req_kwargs)
+        if resp is None:
+            logger.info("Attempting resolution fallback against synthetic mock database")
+            return self.resolve(name=name, smiles=smiles, inchi=inchi, mock=True)
 
         if resp.status_code == 404:
             logger.info("Identifier not found on PubChem")
@@ -708,7 +927,7 @@ class PubChemClient:
         """
         Fetches computed 2D physicochemical properties for a specified CID.
         """
-        _require_positive_cid(cid)
+        _require_positive_int(cid, "cid")
 
         if mock:
             comp = self._lookup_mock_compound(str(cid))
@@ -726,13 +945,9 @@ class PubChemClient:
             }
 
         url = f"{self.PUG_REST_BASE}/compound/cid/{cid}/property/{_PROPERTY_FIELDS_PARAM}/JSON"
-        try:
-            resp = self._request("GET", url)
-        except PubChemNetworkError as exc:
-            logger.error("Network error fetching properties for CID %d: %s", cid, exc)
-            if self.mock_fallback:
-                return self.get_properties(cid, mock=True)
-            raise
+        resp = self._request_or_fallback("GET", url, f"fetching properties for CID {cid}")
+        if resp is None:
+            return self.get_properties(cid, mock=True)
 
         if resp.status_code == 404:
             logger.warning("Properties for CID %d not found", cid)
@@ -853,7 +1068,7 @@ class PubChemClient:
         label: str,
         mock: bool,
     ) -> Dict[str, Any]:
-        _require_positive_cid(cid)
+        _require_positive_int(cid, "cid")
 
         if mock:
             comp = self._lookup_mock_compound(str(cid))
@@ -861,15 +1076,11 @@ class PubChemClient:
 
         query = urllib.parse.urlencode({"heading": heading})
         url = f"{self.PUG_VIEW_BASE}/compound/{cid}/JSON?{query}"
-        try:
-            resp = self._request("GET", url)
-        except PubChemNetworkError as exc:
-            logger.error("Network error fetching %s for CID %d: %s", label, cid, exc)
-            if self.mock_fallback:
-                return self._fetch_pug_view_section(
-                    cid, heading, mock_key, parser, default_factory, label, mock=True
-                )
-            raise
+        resp = self._request_or_fallback("GET", url, f"fetching {label} for CID {cid}")
+        if resp is None:
+            return self._fetch_pug_view_section(
+                cid, heading, mock_key, parser, default_factory, label, mock=True
+            )
 
         if resp.status_code == 200:
             return parser(_parse_json_dict(resp))
@@ -941,27 +1152,22 @@ class PubChemClient:
         targets: List[str] = []
         seen_targets: set[str] = set()
         last_path: Optional[Tuple[str, ...]] = None
-        path_has_moa = False
-        path_has_indication = False
-        path_has_target = False
+        path_flags = _PathFlags(False, False, False)
 
         for heading_path, info, swm_list in _iter_pug_view_info(record):
             if heading_path != last_path:
                 last_path = heading_path
-                path_str = " / ".join(heading_path)
-                path_has_moa = "mechanism of action" in path_str
-                path_has_indication = any(kw in path_str for kw in _PATH_INDICATION_KEYWORDS)
-                path_has_target = any(kw in path_str for kw in _TARGET_KEYWORDS)
+                path_flags = _classify_pharmacology_path(heading_path)
 
             info_name = str(info.get("Name") or "").lower()
-            matches_moa = not moa_text and (path_has_moa or "mechanism of action" in info_name)
+            matches_moa = not moa_text and (path_flags.has_moa or _MOA_KEYWORD in info_name)
             matches_indication = (
                 not matches_moa
                 and not indications_text
-                and (path_has_indication or any(kw in info_name for kw in _NAME_INDICATION_KEYWORDS))
+                and (path_flags.has_indication or any(kw in info_name for kw in _NAME_INDICATION_KEYWORDS))
             )
             matches_target = len(targets) < _MAX_PHARM_TARGETS and (
-                path_has_target or any(kw in info_name for kw in _TARGET_KEYWORDS)
+                path_flags.has_target or any(kw in info_name for kw in _TARGET_KEYWORDS)
             )
             if not (matches_moa or matches_indication or matches_target):
                 continue
@@ -976,14 +1182,7 @@ class PubChemClient:
                 indications_text = strings[0]
 
             if matches_target:
-                for entry in strings:
-                    # Avoid capturing multi-sentence prose paragraphs as target tags.
-                    if len(entry) > _MAX_TARGET_TAG_LEN or entry in seen_targets:
-                        continue
-                    seen_targets.add(entry)
-                    targets.append(entry)
-                    if len(targets) >= _MAX_PHARM_TARGETS:
-                        break
+                _append_pharmacology_targets(strings, targets, seen_targets)
 
             if moa_text and indications_text and len(targets) >= _MAX_PHARM_TARGETS:
                 break
@@ -999,7 +1198,7 @@ class PubChemClient:
         """
         Retrieves 3D conformer SDF (falling back to 2D SDF on 404) and returns (sdf_text, is_3d).
         """
-        _require_positive_cid(cid)
+        _require_positive_int(cid, "cid")
 
         if mock:
             comp = self._lookup_mock_compound(str(cid))
@@ -1009,22 +1208,24 @@ class PubChemClient:
             return sdf, bool(comp.get("has_3d_conformer", is_sdf_3d(sdf)))
 
         url_3d = f"{self.PUG_REST_BASE}/compound/cid/{cid}/SDF?record_type=3d"
-        try:
-            resp = self._request("GET", url_3d)
-            if resp.status_code == 200:
-                return (resp.text, True) if resp.text and resp.text.strip() else (None, False)
-            if resp.status_code != 404:
-                return None, False
-            logger.info("3D conformer not available for CID %d; attempting 2D SDF retrieval", cid)
-            resp_2d = self._request("GET", f"{self.PUG_REST_BASE}/compound/cid/{cid}/SDF")
-            if resp_2d.status_code == 200 and resp_2d.text and resp_2d.text.strip():
-                return resp_2d.text, False
-        except PubChemNetworkError as exc:
-            logger.error("Network error retrieving 3D conformer for CID %d: %s", cid, exc)
-            if self.mock_fallback:
-                return self.get_conformer_3d_with_flag(cid, mock=True)
-            raise
+        resp = self._request_or_fallback("GET", url_3d, f"retrieving 3D conformer for CID {cid}")
+        if resp is None:
+            return self.get_conformer_3d_with_flag(cid, mock=True)
+        if resp.status_code == 200:
+            return (resp.text, True) if resp.text and resp.text.strip() else (None, False)
+        if resp.status_code != 404:
+            return None, False
 
+        logger.info("3D conformer not available for CID %d; attempting 2D SDF retrieval", cid)
+        resp_2d = self._request_or_fallback(
+            "GET",
+            f"{self.PUG_REST_BASE}/compound/cid/{cid}/SDF",
+            f"retrieving 2D conformer for CID {cid}",
+        )
+        if resp_2d is None:
+            return self.get_conformer_3d_with_flag(cid, mock=True)
+        if resp_2d.status_code == 200 and resp_2d.text and resp_2d.text.strip():
+            return resp_2d.text, False
         return None, False
 
     def get_conformer_3d(self, cid: int, mock: bool = False) -> Optional[str]:
@@ -1044,9 +1245,8 @@ class PubChemClient:
         """
         Retrieves bioassay screening results and summary statistics.
         """
-        _require_positive_cid(cid)
-        if max_records < 1:
-            raise ValueError(f"max_records must be >= 1 (got {max_records})")
+        _require_positive_int(cid, "cid")
+        _require_positive_int(max_records, "max_records")
 
         if mock:
             comp = self._lookup_mock_compound(str(cid))
@@ -1057,13 +1257,9 @@ class PubChemClient:
             return bio
 
         url = f"{self.PUG_REST_BASE}/compound/cid/{cid}/assaysummary/CSV"
-        try:
-            resp = self._request("GET", url)
-        except PubChemNetworkError as exc:
-            logger.error("Network error fetching assays for CID %d: %s", cid, exc)
-            if self.mock_fallback:
-                return self.get_bioassays(cid, active_only=active_only, max_records=max_records, mock=True)
-            raise
+        resp = self._request_or_fallback("GET", url, f"fetching assays for CID {cid}")
+        if resp is None:
+            return self.get_bioassays(cid, active_only=active_only, max_records=max_records, mock=True)
 
         if resp.status_code != 200 or not resp.text:
             return _empty_bioassays()
@@ -1081,13 +1277,12 @@ class PubChemClient:
         Identifies structural analogs using PubChem 2D fast similarity searching.
         """
         if cid is not None:
-            _require_positive_cid(cid)
+            _require_positive_int(cid, "cid")
         elif smiles is not None and not smiles.strip():
             raise ValueError("smiles cannot be empty or whitespace")
-        if not (0 <= threshold <= 100):
-            raise ValueError(f"threshold must be between 0 and 100 (got {threshold})")
-        if max_records < 1:
-            raise ValueError(f"max_records must be >= 1 (got {max_records})")
+        if isinstance(threshold, bool) or not isinstance(threshold, int) or not (0 <= threshold <= 100):
+            raise ValueError(f"threshold must be an integer between 0 and 100 (got {threshold})")
+        _require_positive_int(max_records, "max_records")
         if cid is None and smiles is None:
             return []
 
@@ -1108,15 +1303,11 @@ class PubChemClient:
             url = f"{self.PUG_REST_BASE}/compound/fastsimilarity_2d/smiles/cids/JSON?{query_params}"
             req_kwargs = {"data": {"smiles": smiles.strip()}}
 
-        try:
-            resp = self._request(method, url, **req_kwargs)
-        except PubChemNetworkError as exc:
-            logger.error("Network error fetching similarity analogs: %s", exc)
-            if self.mock_fallback:
-                return self.get_similarity_analogs(
-                    cid=cid, smiles=smiles, threshold=threshold, max_records=max_records, mock=True
-                )
-            raise
+        resp = self._request_or_fallback(method, url, "fetching similarity analogs", **req_kwargs)
+        if resp is None:
+            return self.get_similarity_analogs(
+                cid=cid, smiles=smiles, threshold=threshold, max_records=max_records, mock=True
+            )
 
         if resp.status_code != 200:
             return []
@@ -1148,6 +1339,8 @@ class PubChemClient:
         threshold_floor = round(base_threshold / 100.0, 2)
         try:
             resp = self._request("GET", url)
+        except PubChemDisallowedTargetError:
+            raise
         except PubChemNetworkError:
             # Degrade optional metadata enrichment to stub CID entries once analog CIDs succeeded.
             return self._stub_analogs(cids, threshold_floor)

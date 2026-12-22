@@ -18,12 +18,10 @@ interactive UI dashboard generation.
 from __future__ import annotations
 
 import argparse
-from functools import lru_cache
 import json
 import logging
 from pathlib import Path
 import re
-import stat
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -38,6 +36,7 @@ from pubchem_api import (
     PubChemClient,
     PubChemNetworkError,
     _atomic_write_text,
+    _cache_file_loader,
     _configure_utf8_stdio,
     _safe_float,
     _safe_print,
@@ -63,6 +62,16 @@ _JS_JSON_TRANS = str.maketrans({
 })
 _RULE_HEAVY = "=" * 80
 _RULE_LIGHT = "-" * 80
+_ANSI_ESCAPE_RE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)?"
+    r"|\x1b[ -/]*[0-~]"
+)
+_TERMINAL_WHITESPACE_CTRL_RE = re.compile(r"\r\n|[\r\n\t\u2028\u2029]")
+_TERMINAL_CTRL_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
 _MAX_SLUG_LEN = 80
 _WIN_RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
@@ -103,17 +112,9 @@ def ensure_license_acceptance() -> None:
         logger.warning("Could not write PubChem license acknowledgment at %s: %s", LICENSE_PATH, exc)
 
 
-def _stat_regular_file(path: Path) -> Tuple[int, int]:
-    st = path.stat()
-    if stat.S_ISDIR(st.st_mode):
-        raise IsADirectoryError(path)
-    return st.st_mtime_ns, st.st_size
-
-
-@lru_cache(maxsize=4)
-def _load_schema_validator(path: Path, mtime_ns: int, size: int) -> Any:
-    _ = (mtime_ns, size)
-    schema = json.loads(path.read_text(encoding="utf-8-sig"))
+@_cache_file_loader(maxsize=4, encoding="utf-8-sig")
+def _load_schema_validator(content: str) -> Any:
+    schema = json.loads(content)
     validator_cls = jsonschema.validators.validator_for(schema)
     validator_cls.check_schema(schema)
     return validator_cls(schema)
@@ -125,8 +126,7 @@ def validate_profile_schema(profile: Dict[str, Any]) -> None:
     Raises jsonschema.ValidationError if validation fails.
     """
     try:
-        mtime_ns, size = _stat_regular_file(SCHEMA_PATH)
-        validator = _load_schema_validator(SCHEMA_PATH, mtime_ns, size)
+        validator = _load_schema_validator(SCHEMA_PATH)
     except (FileNotFoundError, IsADirectoryError):
         logger.warning("Schema definition not found at %s; skipping strict validation", SCHEMA_PATH)
         return
@@ -144,16 +144,14 @@ def _safe_js_json(obj: Any) -> str:
     return json.dumps(obj, allow_nan=False).translate(_JS_JSON_TRANS)
 
 
-@lru_cache(maxsize=4)
-def _load_template(path: Path, mtime_ns: int, size: int) -> str:
-    _ = (mtime_ns, size)
-    return path.read_text(encoding="utf-8")
+@_cache_file_loader(maxsize=4, encoding="utf-8")
+def _load_template(content: str) -> str:
+    return content
 
 
 def _render_dashboard_html(profile: Dict[str, Any], sdf_content: Optional[str]) -> str:
     try:
-        mtime_ns, size = _stat_regular_file(TEMPLATE_PATH)
-        template = _load_template(TEMPLATE_PATH, mtime_ns, size)
+        template = _load_template(TEMPLATE_PATH)
     except (FileNotFoundError, IsADirectoryError) as exc:
         raise FileNotFoundError(f"Dashboard template not found at {TEMPLATE_PATH}") from exc
 
@@ -173,6 +171,30 @@ def generate_dashboard_html(profile: Dict[str, Any], sdf_content: Optional[str],
     logger.info("Generated interactive UI dashboard at %s", output_path)
 
 
+def _sanitize_terminal_text(value: Any) -> str:
+    """Strip ANSI/VT100 escape sequences and C0/C1 control characters for terminal output."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", str(value))
+    cleaned = _TERMINAL_WHITESPACE_CTRL_RE.sub(" ", cleaned)
+    return _TERMINAL_CTRL_RE.sub("", cleaned)
+
+
+def _format_rule_lines(label: str, rule: Dict[str, Any]) -> List[str]:
+    status = _sanitize_terminal_text(rule["status"])
+    violations = _sanitize_terminal_text(rule["violations"])
+    return [
+        f"{label:<21}: {status} ({violations} violations)",
+        *(f"  - {_sanitize_terminal_text(detail)}" for detail in rule.get("violation_details", [])),
+    ]
+
+
+def _format_analog(analog: Dict[str, Any]) -> str:
+    raw_name = analog.get("iupac_name")
+    cleaned_name = _sanitize_terminal_text(raw_name).strip() if raw_name else ""
+    label = cleaned_name or f"CID-{_sanitize_terminal_text(analog.get('cid'))}"
+    score = _safe_float(analog.get("similarity_score"), 0.0)
+    return f"{label} ({round(score * 100)}%)"
+
+
 def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
     """
     Prints a professional, human-engineered chemical profiling report to stdout.
@@ -188,72 +210,75 @@ def print_summary_report(profile: Dict[str, Any], output_dir: Path) -> None:
 
     mw = _safe_float(props.get("molecular_weight"))
     mw_str = f"{mw:.2f} g/mol" if mw is not None else "N/A"
+    hazard_stmts = safety.get("hazard_statements")
+    hazard_lines = (
+        [
+            "Hazard Statements    :",
+            *(
+                f"  - {_sanitize_terminal_text(h.get('code', ''))}: "
+                f"{_sanitize_terminal_text(h.get('statement', ''))}"
+                for h in hazard_stmts[:5]
+            ),
+        ]
+        if hazard_stmts
+        else ["Hazard Statements    : No mandatory classifications filed"]
+    )
+    sanitized_targets = [
+        cleaned
+        for target in (pharm.get("targets") or [])
+        if (cleaned := _sanitize_terminal_text(target).strip())
+    ]
+    targets_str = ", ".join(sanitized_targets) if sanitized_targets else "None documented"
+    analogs_str = (
+        ", ".join(_format_analog(a) for a in analogs[:3])
+        if analogs
+        else "None identified above threshold"
+    )
 
     lines = [
         f"\n{_RULE_HEAVY}",
-        f"PUBCHEM CHEMICAL PROFILING REPORT: {ident.get('iupac_name', 'Unknown')}",
+        f"PUBCHEM CHEMICAL PROFILING REPORT: {_sanitize_terminal_text(ident.get('iupac_name', 'Unknown'))}",
         _RULE_HEAVY,
-        f"PubChem CID          : {profile['cid']}",
-        f"IUPAC Name           : {ident.get('iupac_name', 'N/A')}",
-        f"Molecular Formula    : {ident.get('molecular_formula', 'N/A')}",
+        f"PubChem CID          : {_sanitize_terminal_text(profile['cid'])}",
+        f"IUPAC Name           : {_sanitize_terminal_text(ident.get('iupac_name', 'N/A'))}",
+        f"Molecular Formula    : {_sanitize_terminal_text(ident.get('molecular_formula', 'N/A'))}",
         f"Molecular Weight     : {mw_str}",
-        f"InChIKey             : {ident.get('inchi_key', 'N/A')}",
-        f"Canonical SMILES     : {ident.get('canonical_smiles', 'N/A')}",
+        f"InChIKey             : {_sanitize_terminal_text(ident.get('inchi_key', 'N/A'))}",
+        f"Canonical SMILES     : {_sanitize_terminal_text(ident.get('canonical_smiles', 'N/A'))}",
         _RULE_LIGHT,
         "DRUG-LIKENESS EVALUATION",
-        f"Lipinski Rule of 5   : {ro5['status']} ({ro5['violations']} violations)",
-    ]
-    for v in ro5.get("violation_details", []):
-        lines.append(f"  - {v}")
-    lines.append(f"Veber Rule           : {veber['status']} ({veber['violations']} violations)")
-    for v in veber.get("violation_details", []):
-        lines.append(f"  - {v}")
-    lines.extend([
+        *_format_rule_lines("Lipinski Rule of 5", ro5),
+        *_format_rule_lines("Veber Rule", veber),
         (
-            f"Key Descriptors      : XLogP={props.get('xlogp')}, HBD={props.get('h_bond_donors')}, "
-            f"HBA={props.get('h_bond_acceptors')}, TPSA={props.get('tpsa')} A^2, RotB={props.get('rotatable_bonds')}"
+            f"Key Descriptors      : XLogP={_sanitize_terminal_text(props.get('xlogp'))}, "
+            f"HBD={_sanitize_terminal_text(props.get('h_bond_donors'))}, "
+            f"HBA={_sanitize_terminal_text(props.get('h_bond_acceptors'))}, "
+            f"TPSA={_sanitize_terminal_text(props.get('tpsa'))} A^2, "
+            f"RotB={_sanitize_terminal_text(props.get('rotatable_bonds'))}"
         ),
         _RULE_LIGHT,
         "GHS HAZARD & SAFETY CLASSIFICATION",
-        f"Signal Word          : {safety.get('signal_word', 'NOT_CLASSIFIED')}",
-    ])
-    if safety.get("hazard_statements"):
-        lines.append("Hazard Statements    :")
-        for h in safety["hazard_statements"][:5]:
-            lines.append(f"  - {h.get('code', '')}: {h.get('statement', '')}")
-    else:
-        lines.append("Hazard Statements    : No mandatory classifications filed")
-
-    targets_str = ", ".join(pharm.get("targets", [])) if pharm.get("targets") else "None documented"
-    lines.extend([
+        f"Signal Word          : {_sanitize_terminal_text(safety.get('signal_word', 'NOT_CLASSIFIED'))}",
+        *hazard_lines,
         _RULE_LIGHT,
         "CLINICAL PHARMACOLOGY & TARGETS",
-        f"Approved Indications : {pharm.get('indications', 'N/A')}",
-        f"Mechanism of Action  : {pharm.get('mechanism_of_action', 'N/A')}",
+        f"Approved Indications : {_sanitize_terminal_text(pharm.get('indications', 'N/A'))}",
+        f"Mechanism of Action  : {_sanitize_terminal_text(pharm.get('mechanism_of_action', 'N/A'))}",
         f"Biological Targets   : {targets_str}",
         _RULE_LIGHT,
         "BIOASSAYS & ANALOG CONCORDANCE",
-        f"Assay Screens        : Tested={assays.get('total_tested', 0)} | Active Hits={assays.get('total_active', 0)}",
-    ])
-    if analogs:
-        def _fmt_analog(analog: Dict[str, Any]) -> str:
-            label = analog.get("iupac_name") or f"CID-{analog.get('cid')}"
-            score = _safe_float(analog.get("similarity_score"), 0.0)
-            pct = round((score if score is not None else 0.0) * 100)
-            return f"{label} ({pct}%)"
-
-        analogs_str = ", ".join(_fmt_analog(a) for a in analogs[:3])
-        lines.append(f"Top 2D Analogs       : {analogs_str}")
-    else:
-        lines.append("Top 2D Analogs       : None identified above threshold")
-    lines.extend([
+        (
+            f"Assay Screens        : Tested={_sanitize_terminal_text(assays.get('total_tested', 0))} | "
+            f"Active Hits={_sanitize_terminal_text(assays.get('total_active', 0))}"
+        ),
+        f"Top 2D Analogs       : {analogs_str}",
         _RULE_LIGHT,
         "GENERATED ARTIFACTS",
-        f"1. Structured Profile: {output_dir / 'compound_profile.json'}",
-        f"2. 3D Conformer SDF  : {output_dir / 'conformer3d.sdf'}",
-        f"3. UI Dashboard      : {output_dir / 'dashboard.html'}",
+        f"1. Structured Profile: {_sanitize_terminal_text(output_dir / 'compound_profile.json')}",
+        f"2. 3D Conformer SDF  : {_sanitize_terminal_text(output_dir / 'conformer3d.sdf')}",
+        f"3. UI Dashboard      : {_sanitize_terminal_text(output_dir / 'dashboard.html')}",
         f"{_RULE_HEAVY}\n",
-    ])
+    ]
     _safe_print("\n".join(lines))
 
 
@@ -301,14 +326,6 @@ def _resolve_output_dir(output_dir: Optional[str], name: Optional[str], resolved
     return (PROJECT_ROOT / "output" / raw_slug).resolve()
 
 
-def _write_optional_dashboard(rendered_html: str, dest_path: Path, label: str) -> None:
-    try:
-        _atomic_write_text(dest_path, rendered_html)
-        logger.info("Updated %s at %s", label, dest_path)
-    except OSError as exc:
-        logger.warning("Failed to write %s at %s: %s", label, dest_path, exc)
-
-
 def _fetch_compound_profile(
     client: PubChemClient,
     name: Optional[str],
@@ -334,7 +351,6 @@ def _fetch_compound_profile(
     assay_data = client.get_bioassays(resolved_cid, active_only=True, max_records=5, mock=mock)
     analogs = client.get_similarity_analogs(
         cid=resolved_cid,
-        smiles=prop_data.get("canonical_smiles"),
         threshold=85,
         max_records=5,
         mock=mock,
@@ -449,7 +465,12 @@ def run_pipeline(
     # Only update root dashboard when artifacts live inside PROJECT_ROOT/output/.
     output_root = (PROJECT_ROOT / "output").resolve()
     if dest_dir.is_relative_to(output_root):
-        _write_optional_dashboard(rendered_dashboard, PROJECT_ROOT / "dashboard.html", "root test dashboard")
+        root_dest = PROJECT_ROOT / "dashboard.html"
+        try:
+            _atomic_write_text(root_dest, rendered_dashboard)
+            logger.info("Updated root test dashboard at %s", root_dest)
+        except OSError as exc:
+            logger.warning("Failed to write root test dashboard at %s: %s", root_dest, exc)
 
     print_summary_report(profile, dest_dir)
     return 0
